@@ -37,7 +37,7 @@ public partial class SettingsWindow
     private TabControl _desktopAdvancedTabs = null!;
     private Button _desktopAdvancedButton = null!;
     private readonly List<Expander> _desktopFoldedSections = [];
-    private TextBox _desktopHostSharedPaths = null!;
+    private StackPanel _desktopHostSharedPaths = null!;
     private static readonly string[] HyperVCloseOptions =
     [
         "仅关闭控制台，虚拟机继续运行",
@@ -181,7 +181,7 @@ public partial class SettingsWindow
             () => _ = RunSessionBrokerServiceCommandAsync("--install")));
         diagnosticActions.Children.Add(Button(
             "卸载服务",
-            () => _ = RunSessionBrokerServiceCommandAsync("--uninstall")));
+            () => _ = RunSessionBrokerServiceCommandAsync("--uninstall"), "DangerActionButtonStyle"));
         diagnosticActions.Children.Add(Button(
             "刷新诊断",
             OnRefreshDesktopDiagnostics));
@@ -256,8 +256,9 @@ public partial class SettingsWindow
         _desktopAdvancedButton.Visibility = Visibility.Collapsed;
         panel.Children.Add(ButtonRow(
             Button("添加", OnAddDesktopEnvironment),
-            Button("删除", OnRemoveDesktopEnvironment),
-            Button("打开视图", OnStartDesktopEnvironment),
+            Button("删除", OnRemoveDesktopEnvironment, "DangerActionButtonStyle"),
+            Button("清理删除残留", () => _ = RetryHyperVDeletionAsync()),
+            Button("打开视图", OnStartDesktopEnvironment, "PrimaryActionButtonStyle"),
             Button("停止", OnStopDesktopEnvironment)));
         _desktopVmActionRow = ButtonRow(
             Button("开机", () => _ = RunEnvironmentPowerAsync("start")),
@@ -314,15 +315,19 @@ public partial class SettingsWindow
         _desktopSharingPanel = new StackPanel();
         _desktopHostSharing = new CheckBox { Content = "Hyper-V 共享宿主磁盘／文件夹（读写）", Style = (Style)FindResource("ToggleSwitchStyle"), Margin = new Thickness(0, 10, 0, 6) };
         _desktopSharingPanel.Children.Add(_desktopHostSharing);
-        _desktopHostSharedPaths = new TextBox { AcceptsReturn = true, Height = 85, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Style = (Style)FindResource("SettingsTextBoxStyle") };
+        _desktopHostSharing.Click += async (_, _) => await ChangeSharedLocationsAsync(profile => profile with { HostSharingEnabled = _desktopHostSharing.IsChecked == true });
+        _desktopHostSharedPaths = new StackPanel();
         _desktopSharingPanel.Children.Add(_desktopHostSharedPaths);
-        _desktopSharingPanel.Children.Add(Button("添加磁盘或文件夹", () =>
+        _desktopSharingPanel.Children.Add(Button("添加磁盘或文件夹", async () =>
         {
             var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "选择共享磁盘根目录或文件夹" };
             if (dialog.ShowDialog(this) == true)
-                _desktopHostSharedPaths.Text = string.Join(Environment.NewLine, _desktopHostSharedPaths.Text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Append(dialog.FolderName).Distinct(StringComparer.OrdinalIgnoreCase));
+                await ChangeSharedLocationsAsync(profile => profile with { HostSharingEnabled = true,
+                    HostSharedPaths = profile.HostSharedPaths.Append(dialog.FolderName).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() });
         }));
-        _desktopSharingPanel.Children.Add(Description("每行一个本机完整路径。保存环境并应用后，完全关闭并重新打开连接。磁盘根目录保留原盘符；文件夹会映射为临时盘符，在来宾“此电脑”查看。删除一行即可取消共享。来宾可修改文件；应用和游戏可能仍需在来宾安装依赖。"));
+        _desktopSharingPanel.Children.Add(Description("添加、删除和开关会自动保存。已打开的桌面会短暂重连以应用共享，不关闭虚拟机。磁盘保留原盘符，文件夹显示为临时盘符；来宾可读写文件。应用和游戏可能仍需安装依赖。"));
+        _desktopSharingStatus = Description("");
+        _desktopSharingPanel.Children.Add(_desktopSharingStatus);
         panel.Children.Add(Description("分身内切换分辨率后会自动记住，下次启动沿用。"));
         panel.Children.Add(ButtonRow(
             Button("保存环境", OnSaveDesktopEnvironment)));
@@ -336,6 +341,7 @@ public partial class SettingsWindow
         _desktopLocalOptions = startupPanel;
         details.Children.Add(startupPanel);
         startupPanel.Children.Add(startupTitle);
+        startupPanel.Children.Add(Description("月语会跳过主桌面或此分身中已运行的同一程序。Windows 登录自启由各应用单独管理。"));
         _desktopStartupList = new ListBox
         {
             Height = 96,
@@ -403,10 +409,10 @@ public partial class SettingsWindow
         card.Margin = new Thickness(0);
         var panel = new StackPanel();
         panel.Children.Add(SectionTitle("自动任务"));
-        _desktopTaskBackendTabs = new TabControl { Style = (Style)FindResource("SettingsTabControlStyle") };
-        _desktopTaskBackendTabs.Items.Add(new TabItem { Header="本地分身",Style=(Style)FindResource("NavigationTabItemStyle") });
-        _desktopTaskBackendTabs.Items.Add(new TabItem { Header="虚拟机",Style=(Style)FindResource("NavigationTabItemStyle") });
-        _desktopTaskBackendTabs.Items.Add(new TabItem { Header="全局任务",Style=(Style)FindResource("NavigationTabItemStyle") });
+        _desktopTaskBackendTabs = new TabControl { Style = (Style)FindResource("SettingsSegmentedTabControlStyle") };
+        _desktopTaskBackendTabs.Items.Add(new TabItem { Header="本地分身",Style=(Style)FindResource("SettingsSegmentedTabItemStyle") });
+        _desktopTaskBackendTabs.Items.Add(new TabItem { Header="虚拟机",Style=(Style)FindResource("SettingsSegmentedTabItemStyle") });
+        _desktopTaskBackendTabs.Items.Add(new TabItem { Header="全局任务",Style=(Style)FindResource("SettingsSegmentedTabItemStyle") });
         _desktopTaskBackendTabs.SelectedIndex=0;
         panel.Children.Add(_desktopTaskBackendTabs);
         _desktopTaskScope = new ComboBox
@@ -430,7 +436,7 @@ public partial class SettingsWindow
         _desktopTaskList.SelectionChanged += OnDesktopTaskSelectionChanged;
         panel.Children.Add(_desktopTaskList);
         panel.Children.Add(ButtonRow(
-            Button("删除任务", OnRemoveDesktopTask),
+            Button("删除任务", OnRemoveDesktopTask, "DangerActionButtonStyle"),
             Button("运行任务", OnRunDesktopTask),
             Button("停止最近运行", OnCancelDesktopTask)));
 
@@ -474,7 +480,7 @@ public partial class SettingsWindow
         taskForm.Children.Add(_desktopTaskEnabled);
         manual.Children.Add(taskForm);
         manual.Children.Add(ButtonRow(
-            Button("保存任务", OnSaveDesktopTask)));
+            Button("保存任务", OnSaveDesktopTask, "PrimaryActionButtonStyle")));
 
         manual.Children.Add(SectionTitle("步骤"));
         _desktopStepList = new ListBox
@@ -648,7 +654,8 @@ public partial class SettingsWindow
         var diagnostics = _desktopDiagnostics.Inspect(
             _viewModel.BuildDesktopSessionDraft(),
             _desktopSessionActions?.IsRuntimeAvailable == true,
-            _hyperVFeatureSnapshot);
+            _hyperVFeatureSnapshot,
+            new ChildSessionNative());
         foreach (var item in diagnostics)
         {
             var row = new StackPanel
@@ -661,7 +668,8 @@ public partial class SettingsWindow
                 FontWeight = FontWeights.SemiBold,
                 Foreground = item.State is
                     "未准备" or "不完整" or
-                    "未提供" or "不可用" or "未开放"
+                    "未提供" or "不可用" or "未开放" or
+                    "不支持" or "需启用" or "查询被拒绝" or "无法读取"
                     ? System.Windows.Media.Brushes.IndianRed
                     : (System.Windows.Media.Brush)
                         FindResource("SettingsInkBrush")
@@ -683,6 +691,7 @@ public partial class SettingsWindow
         object sender,
         SelectionChangedEventArgs e)
     {
+        if (_sharingBusy) return;
         if (_desktopEnvironmentList.SelectedItem is not EnvironmentProfile
             environment)
         {
@@ -712,7 +721,7 @@ public partial class SettingsWindow
         _desktopHyperVOptions.Visibility = environment.Backend == DesktopSessionBackendKind.HyperV ? Visibility.Visible : Visibility.Collapsed;
         if (environment.Backend == DesktopSessionBackendKind.HyperV && Guid.TryParse(environment.BackendProfileId, out var gpuVmId))
             _ = RefreshEnvironmentGpuStateAsync(environment.Id, gpuVmId);
-        _desktopHostSharedPaths.Text = string.Join(Environment.NewLine, environment.HostSharedPaths);
+        RefreshSharedLocationRows(environment);
         UpdateDesktopEnvironmentContext();
         SynchronizeSelectedVirtualMachine();
         RefreshStartupEntries();
@@ -760,9 +769,6 @@ public partial class SettingsWindow
         var resolutionParts = (_desktopResolution.SelectedItem as string ?? "1280 × 720").Split('×');
         var width = int.Parse(resolutionParts[0].Trim(), CultureInfo.InvariantCulture);
         var height = int.Parse(resolutionParts[1].Trim(), CultureInfo.InvariantCulture);
-        var sharedPaths = _desktopHostSharedPaths.Text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (backend == DesktopSessionBackendKind.HyperV && _desktopHostSharing.IsChecked == true && (sharedPaths.Length > 16 || sharedPaths.Any(path => path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\' || !Path.IsPathFullyQualified(path) || !Directory.Exists(path))))
-        { SetDesktopSessionStatus("共享最多支持 16 个有效的本机磁盘／文件夹路径。", false); return; }
         _viewModel.UpdateDesktopSessionEnvironment(
             environmentId,
             environment => environment with
@@ -775,20 +781,24 @@ public partial class SettingsWindow
                 DesktopWidth = width,
                 DesktopHeight = height,
                 ConsoleCloseAction = (HyperVConsoleCloseAction)Math.Clamp(_desktopConsoleClose.SelectedIndex, 0, 2),
-                HostSharingEnabled = _desktopHostSharing.IsChecked == true,
-                UseAuthenticatedRdp = _desktopUseSavedLogin.IsChecked == true,
-                HostSharedPaths = sharedPaths
+                UseAuthenticatedRdp = _desktopUseSavedLogin.IsChecked == true
             });
         RefreshDesktopSessionsPage();
         SetDesktopSessionStatus("环境已更新，点击“应用”保存。");
     }
 
-    private void OnRemoveDesktopEnvironment(
+    private async void OnRemoveDesktopEnvironment(
         object sender,
         RoutedEventArgs e)
     {
         if (_selectedDesktopEnvironmentId is not { } id)
             return;
+        var environment = _viewModel.DesktopSessionEnvironments.FirstOrDefault(item => item.Id == id);
+        if (environment is { Backend: DesktopSessionBackendKind.HyperV } && Guid.TryParse(environment.BackendProfileId, out var vmId))
+        {
+            await DeleteHyperVEnvironmentAsync(environment, vmId);
+            return;
+        }
         _viewModel.RemoveDesktopSessionEnvironment(id);
         _selectedDesktopEnvironmentId = null;
         RefreshDesktopSessionsPage();
@@ -855,6 +865,9 @@ public partial class SettingsWindow
         {
             var result = await action();
             SetDesktopSessionStatus(result.Message, result.Success);
+            if (!result.Success) await NotifyEnvironmentFailureAsync(
+                _desktopBackendKind.SelectedItem is DesktopSessionBackendKind.HyperV ? FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.HyperV : FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.LocalDesktop,
+                result.ErrorCode);
             RefreshDesktopActivity();
         }
         catch (Exception exception)
@@ -1429,42 +1442,35 @@ public partial class SettingsWindow
         Margin = new Thickness(0, 0, 0, 12)
     };
 
-    private static TextBlock SectionTitle(string text) => new()
+    private static TextBlock SectionTitle(string text)
     {
-        Text = text,
-        FontSize = 16,
-        FontWeight = FontWeights.SemiBold
-    };
-
-    private static TextBlock Description(string text) => new()
-    {
-        Text = text,
-        TextWrapping = TextWrapping.Wrap,
-        Opacity = 0.72,
-        Margin = new Thickness(0, 3, 0, 0),
-        FontSize = 12
-    };
-
-    private Button Button(string text, Action action)
-    {
-        var button = new Button
-        {
-            Content = text,
-            Style = (Style)FindResource("ActionButtonStyle"),
-            Margin = new Thickness(0, 0, 8, 0)
-        };
-        button.Click += (_, _) => action();
-        return button;
+        var title = new TextBlock { Text = text, FontSize = 16, FontWeight = FontWeights.SemiBold };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "SettingsInkBrush");
+        return title;
     }
+
+    private static TextBlock Description(string text)
+    {
+        var description = new TextBlock
+        {
+            Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0), FontSize = 12
+        };
+        description.SetResourceReference(TextBlock.ForegroundProperty, "SettingsMutedBrush");
+        return description;
+    }
+
+    private Button Button(string text, Action action, string style = "ActionButtonStyle") =>
+        Button(text, (_, _) => action(), style);
 
     private Button Button(
         string text,
-        RoutedEventHandler handler)
+        RoutedEventHandler handler,
+        string style = "ActionButtonStyle")
     {
         var button = new Button
         {
             Content = text,
-            Style = (Style)FindResource("ActionButtonStyle"),
+            Style = (Style)FindResource(style),
             Margin = new Thickness(0, 0, 8, 0)
         };
         button.Click += handler;

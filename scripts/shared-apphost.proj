@@ -1,0 +1,10 @@
+<Project>
+  <UsingTask TaskName="Microsoft.NET.Build.Tasks.CreateAppHost"
+             AssemblyFile="$(MSBuildToolsPath)/Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll" />
+  <Target Name="CreateSharedAppHost">
+    <CreateAppHost AppHostSourcePath="$(HostTemplate)"
+                   AppHostDestinationPath="$(HostDestination)"
+                   AppBinaryName="../../$(HelperAssembly).dll"
+                   IntermediateAssembly="$(ResourceAssembly)" />
+  </Target>
+</Project>

@@ -21,6 +21,48 @@ internal static partial class Program
     {
         try
         {
+            if (arguments.Length == 2 && arguments[0] == "--hyperv-delete-script" && Guid.TryParse(arguments[1], out var scriptVmId))
+            {
+                File.WriteAllText(Path.Combine(Environment.CurrentDirectory, "artifacts", "vm-delete-readonly.ps1"),
+                    FloatDesk.Windows.DesktopSessions.HyperVVmDeletion.BuildPreviewScript(scriptVmId), new System.Text.UTF8Encoding(true));
+                return 0;
+            }
+            if (arguments.Length == 2 && arguments[0] == "--hyperv-delete-preview" && Guid.TryParse(arguments[1], out var deletePreviewId))
+            {
+                var plan = new FloatDesk.Windows.DesktopSessions.HyperVVirtualMachineManager().PreviewDeleteAsync(deletePreviewId, CancellationToken.None).GetAwaiter().GetResult();
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+                { previewOnly = true, files = plan.Files.Count, disks = plan.Files.Count(file => file.Kind == "Disk"), bytes = plan.FileBytes,
+                    preserved = plan.Preserved.Count, fingerprintValid = plan.Fingerprint.Length == 64 }));
+                return 0;
+            }
+            if (arguments.Contains("--compatibility-scan", StringComparer.Ordinal))
+            {
+                var report = FloatDesk.Windows.Diagnostics.CompatibilityInspector.InspectAsync().GetAwaiter().GetResult();
+                var directory = Path.Combine(Environment.CurrentDirectory, "artifacts", "compatibility-evidence"); Directory.CreateDirectory(directory);
+                File.WriteAllText(Path.Combine(directory, "host-report.json"), System.Text.Json.JsonSerializer.Serialize(report));
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { report.InstallationBlocked, report.RequiresAcknowledgement,
+                    report.Facts.IsElevated, report.Facts.FeatureEnabled, report.Facts.ManagementAvailable, report.Facts.HypervisorPresent,
+                    report.Facts.EventQuerySucceeded, report.Facts.DriverQuerySucceeded, findings = report.Findings.Select(f=>f.Code) }));
+                return 0;
+            }
+            if (arguments.Contains("--capture-read-child", StringComparer.Ordinal))
+            { VerifyCaptureClipboardChild(); return 0; }
+            if (arguments.Contains("--hyperv-network-plan-probe", StringComparer.Ordinal))
+            {
+                VerifyHyperVNetworkPlans(); return 0;
+            }
+            if (arguments.Contains("--hyperv-switch-read", StringComparer.Ordinal))
+            {
+                var result = new FloatDesk.Windows.DesktopSessions.HyperVResourceManager().InspectSwitchesAsync(CancellationToken.None).GetAwaiter().GetResult();
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { result.Code, Count=result.Switches.Count, result.ErrorType, result.HResult }));
+                return 0;
+            }
+            if (arguments.Length == 3 && arguments[0] == "--share-orphan-child")
+            {
+                var lease = FloatDesk.Windows.DesktopSessions.HyperVSharedDriveLease.Create([arguments[1]], arguments[2]);
+                Console.WriteLine(lease.Drives.Single());
+                return 0; // Deliberately omit Dispose to exercise recovery after process exit.
+            }
             if (arguments.Contains("--steam-upstream-analysis", StringComparer.Ordinal))
             {
                 SteamUpstreamAnalysis.RunAsync().GetAwaiter().GetResult();
@@ -68,9 +110,9 @@ internal static partial class Program
             var source = new DirectoryInfo(AppContext.BaseDirectory);
             while (source is not null && !File.Exists(Path.Combine(source.FullName, "src", "FloatDesk.App", "App.xaml")))
                 source = source.Parent;
-            if (source is null)
-                throw new InvalidOperationException("Application resources source not found.");
-            var root = System.Xml.Linq.XDocument.Load(Path.Combine(source.FullName, "src", "FloatDesk.App", "App.xaml")).Root!;
+            var resourcePath=source is null?Path.Combine(AppContext.BaseDirectory,"ProbeApp.xaml"):Path.Combine(source.FullName,"src","FloatDesk.App","App.xaml");
+            if(!File.Exists(resourcePath))throw new InvalidOperationException("Application resources source not found.");
+            var root = System.Xml.Linq.XDocument.Load(resourcePath).Root!;
             var resources = new System.Xml.Linq.XElement(root.Name.Namespace + "ResourceDictionary",
                 root.Attributes().Where(attribute => attribute.IsNamespaceDeclaration),
                 root.Element(root.Name.Namespace + "Application.Resources")!.Nodes());
@@ -78,16 +120,140 @@ internal static partial class Program
             SynchronizationContext.SetSynchronizationContext(
                 new DispatcherSynchronizationContext(
                     Dispatcher.CurrentDispatcher));
+            if (arguments.Contains("--settings-visual", StringComparer.Ordinal))
+            {
+                CaptureSettingsVisual(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--settings-sharing-ui", StringComparer.Ordinal))
+            {
+                var task = VerifySettingsSharingAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--compatibility-ui", StringComparer.Ordinal))
+            {
+                var task = VerifyCompatibilityUiAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--console-lifecycle-guard", StringComparer.Ordinal))
+            {
+                var task = VerifyConsoleLifecycleGuardAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--environment-onboarding-ui", StringComparer.Ordinal))
+            {
+                var task = VerifyEnvironmentOnboardingAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--hyperv-switch-ui", StringComparer.Ordinal))
+            {
+                var task = VerifyHyperVSwitchUiAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--night-color-ui", StringComparer.Ordinal))
+            {
+                var task = VerifyNightColorAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--capture-copy-ui", StringComparer.Ordinal))
+            {
+                var task = VerifyCaptureCopyAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
             var consoleIndex = Array.IndexOf(arguments, "--hyperv-console-ui");
+            if(arguments.Contains("--fresh-child-test",StringComparer.Ordinal))
+            {
+                var task=VerifyFreshChildSessionAsync();
+                while(!task.IsCompleted)Dispatcher.CurrentDispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult();app.Shutdown();return 0;
+            }
+            if (arguments.Contains("--fresh-windows-ui", StringComparer.Ordinal))
+            {
+                var task=VerifyFreshWindowsAsync();
+                while(!task.IsCompleted)Dispatcher.CurrentDispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult();app.Shutdown();return 0;
+            }
+            if (arguments.Contains("--support-hotfix-ui", StringComparer.Ordinal))
+            {
+                var task = VerifySupportHotfixAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--window-release-ui", StringComparer.Ordinal))
+            {
+                var task = VerifyWindowReleaseAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
             if (arguments.Contains("--assistant-ui", StringComparer.Ordinal))
             {
                 var task = VerifyAssistantUiAsync();
                 while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                 task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
             }
+            if (arguments.Contains("--assistant-appearance-ui", StringComparer.Ordinal))
+            {
+                var task = VerifyAssistantAppearanceAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--wheel-motion", StringComparer.Ordinal))
+            {
+                var task = RunWheelMotionProbeAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--wheel-scroll", StringComparer.Ordinal))
+            {
+                var task = RunWheelScrollProbeAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--wheel-look", StringComparer.Ordinal))
+            {
+                var task = RunWheelLookProbeAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--wheel-real-input", StringComparer.Ordinal))
+            {
+                var task = RunWheelRealInputProbeAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--desktop-sessions-ui", StringComparer.Ordinal))
+            {
+                var task = RunDesktopSessionUiProbeAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--wheel-input", StringComparer.Ordinal))
+            {
+                var task = RunWheelInputProbeAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--wheel-glass-ui", StringComparer.Ordinal))
+            {
+                var task = RunWheelGlassProbeAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
             if (arguments.Contains("--floating-browser-background-ui", StringComparer.Ordinal))
             {
                 var task = VerifyFloatingBrowserBackgroundAsync();
+                while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
+            }
+            if (arguments.Contains("--floating-browser-layout-ui", StringComparer.Ordinal))
+            {
+                var task = VerifyFloatingBrowserLayoutOnlyAsync();
                 while (!task.IsCompleted) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                 task.GetAwaiter().GetResult(); app.Shutdown(); return 0;
             }
@@ -188,6 +354,15 @@ internal static partial class Program
             () => []);
         window.Show();
         window.UpdateLayout();
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+        {
+            var elevated = new System.Security.Principal.WindowsPrincipal(identity)
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+            var badge = (System.Windows.Controls.TextBlock)window.FindName("PermissionBadgeText");
+            var expected = elevated ? "管理员权限" : "普通权限";
+            if (badge.Text != expected)
+                throw new InvalidOperationException("Settings permission badge does not match the current process token.");
+        }
         window.SelectNetworkPage();
         window.UpdateLayout();
         if (_captureNetworkUi)

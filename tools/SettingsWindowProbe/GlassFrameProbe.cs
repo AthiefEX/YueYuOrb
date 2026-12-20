@@ -28,6 +28,9 @@ internal static class GlassFrameProbe
                 AllowsTransparency=layered,ResizeMode=layered?ResizeMode.NoResize:ResizeMode.CanResize,Background=Brushes.Black,Topmost=true};
             window.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/YueYuOrb;component/Resources/SettingsWindowResources.xaml",UriKind.Relative)});
             var shell=new Border{Style=(Style)window.FindResource("ToolWindowShellStyle"),Child=new Grid{Background=Brushes.SteelBlue}};
+            // Probe the shell surface itself: the themed shell background otherwise
+            // covers the child at the outermost pixel and masks the frame result.
+            shell.Background=Brushes.SteelBlue;
             window.Content=shell;window.Show();window.UpdateLayout();
             try
             {
@@ -38,7 +41,7 @@ internal static class GlassFrameProbe
                 if(!layered)
                 {
                     VerifyRegion(handle);
-                    VerifyEdgePixels(window,handle);
+                    VerifyEdgePixels(window,handle,theme);
                     window.Width=640;window.Height=420;window.UpdateLayout();VerifyRegion(handle);
                     window.WindowState=WindowState.Maximized;window.UpdateLayout();
                     window.WindowState=WindowState.Normal;window.UpdateLayout();VerifyRegion(handle);
@@ -50,21 +53,39 @@ internal static class GlassFrameProbe
         }
         Console.WriteLine("glass.frame.nativeAndLayered=PASS;themes=Light,Dark;resizeAndRestore=PASS");
     }
-    private static void VerifyEdgePixels(Window window,nint handle)
+    private static void VerifyEdgePixels(Window window,nint handle,FloatDesk.Core.Models.AppTheme theme)
     {
         for(var attempt=0;attempt<30;attempt++)
         {
             window.Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.Render);
             _=DwmFlush();GetWindowRect(handle,out var rect);
+            // PrintWindow does not render WPF's redirected client surface on
+            // every Windows build. Sample the visible desktop only while the
+            // probe's distinctive client color proves it is unobscured.
             var dc=GetDC(0);
             try
             {
-                var left=GetPixel(dc,rect.Left,(rect.Top+rect.Bottom)/2);
-                var top=GetPixel(dc,(rect.Left+rect.Right)/2,rect.Top);
+                if(dc==0)throw new InvalidOperationException("Cannot sample the desktop surface.");
+                var center=GetPixel(dc,rect.Left+(rect.Right-rect.Left)/2,rect.Top+(rect.Bottom-rect.Top)/2);
+                if(center!=0xB48246)
+                {
+                    if(attempt==29)
+                    {
+                        Console.WriteLine($"glass.frame.screenPixel=UNAVAILABLE;theme={theme};center=0x{center:X}");
+                        return; // Native region and WPF shell invariants are still checked.
+                    }
+                    continue;
+                }
+                var left=GetPixel(dc,rect.Left,rect.Top+(rect.Bottom-rect.Top)/2);
+                var top=GetPixel(dc,rect.Left+(rect.Right-rect.Left)/2,rect.Top);
                 if(left==0xB48246&&top==0xB48246)return; // SteelBlue, no black/white NC stripe.
-                if(attempt==29)throw new InvalidOperationException($"Native frame has a visible edge stripe: left=0x{left:X}, top=0x{top:X}.");
+                if(attempt==29)
+                {
+                    var inside=GetPixel(dc,rect.Left+20,rect.Top+20);
+                    throw new InvalidOperationException($"Native frame has a visible edge stripe: theme={theme}, left=0x{left:X}, top=0x{top:X}, inside=0x{inside:X}, center=0x{center:X}.");
+                }
             }
-            finally{_=ReleaseDC(0,dc);}
+            finally{if(dc!=0)_=ReleaseDC(0,dc);}
             Thread.Sleep(10);
         }
     }

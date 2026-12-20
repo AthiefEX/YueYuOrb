@@ -31,7 +31,7 @@ public static partial class AssistantPrivacy
 
     public static string Fingerprint(AssistantChatRequest request, byte[]? payload = null)
     {
-        var endpoint = AssistantEndpointPolicy.Resolve(request.Settings.Endpoint, "chat/completions").AbsoluteUri;
+        var endpoint = AssistantApiClient.ChatEndpoint(request).AbsoluteUri;
         var bytes = payload ?? AssistantApiClient.CreatePayloadBytes(request);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes(endpoint + "\n")); hash.AppendData(bytes);
@@ -39,7 +39,7 @@ public static partial class AssistantPrivacy
     }
 
     public static AssistantRequestApproval Approve(AssistantChatRequest request, DateTimeOffset expiresAt) =>
-        new(AssistantEndpointPolicy.Resolve(request.Settings.Endpoint, "chat/completions").AbsoluteUri, request.Settings.Model, Fingerprint(request), expiresAt);
+        new(AssistantApiClient.ChatEndpoint(request).AbsoluteUri, request.Settings.Model, Fingerprint(request), expiresAt);
 
     public static bool RequiresApproval(AssistantChatRequest request) => request.ContainsSensitiveContext &&
         !AssistantEndpointPolicy.IsLocal(new Uri(request.Settings.Endpoint));
@@ -49,7 +49,7 @@ public static partial class AssistantPrivacy
         CheckSecrets(request);
         if (request.Approval is { } approval)
         {
-            var endpoint = AssistantEndpointPolicy.Resolve(request.Settings.Endpoint, "chat/completions").AbsoluteUri;
+            var endpoint = AssistantApiClient.ChatEndpoint(request).AbsoluteUri;
             if (approval.ExpiresAt <= DateTimeOffset.UtcNow || approval.Endpoint != endpoint || approval.Model != request.Settings.Model || approval.Fingerprint != Fingerprint(request, payload))
                 throw new InvalidOperationException("外发授权已过期或内容发生变化，请重新确认。");
         }
@@ -62,6 +62,9 @@ public static partial class AssistantPrivacy
         {
             var reason = SecretReason(message.Content, request.ApiKey);
             if (reason is not null) throw new InvalidOperationException(reason);
+            foreach (var file in message.ProviderFiles)
+                if (SecretReason(file.ExtractedText ?? "", request.ApiKey) is { } fileReason)
+                    throw new InvalidOperationException(fileReason);
             foreach (var call in message.ToolCalls)
                 if (SecretReason(call.Arguments, request.ApiKey) is { } argumentReason) throw new InvalidOperationException(argumentReason);
         }

@@ -6,6 +6,28 @@ namespace FloatDesk.Windows.Tests;
 public sealed class SessionBrokerProtocolTests
 {
     [Fact]
+    public async Task ProbeFailureRetainsNativeErrorAndSessionFactsAcrossBrokerPipe()
+    {
+        var pipeName = "YueYuOrb.Broker.ProbeFacts." + Guid.NewGuid().ToString("N");
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var server = new SessionBrokerServer(new ProbeFailureLauncher(), pipeName).RunAsync(cancel.Token);
+        try
+        {
+            var error = await Assert.ThrowsAsync<DesktopSessionOperationException>(() =>
+                new SessionBrokerClient(pipeName).LaunchAsync(Guid.NewGuid(), Guid.NewGuid(), 7, cancel.Token));
+            Assert.Equal("ParentProbeQueryFailed", error.Code); Assert.Equal(5, error.NativeErrorCode);
+            Assert.Equal(7u, error.RequestedSessionId); Assert.False(error.ParentProbe!.Present);
+        }
+        finally { cancel.Cancel(); try { await server; } catch (OperationCanceledException) { } }
+    }
+    private sealed class ProbeFailureLauncher : ISessionBrokerAgentLauncher
+    {
+        public Task<SessionBrokerResponse> LaunchAsync(SessionBrokerRequest request, SessionPeerIdentity caller, CancellationToken cancellationToken) =>
+            throw new DesktopSessionOperationException("ParentProbeQueryFailed", "BrokerParentProbe", "ParentProbeQueryFailed", 5)
+            { RequestedSessionId = request.WindowsSessionId, ParentProbe = new(caller.SessionId, false, uint.MaxValue, 5) };
+    }
+
+    [Fact]
     public async Task Win32LaunchFailureReturnsCodeAndServerAcceptsNextRequest()
     {
         var pipeName = "YueYuOrb.Broker.Win32." + Guid.NewGuid().ToString("N");

@@ -17,6 +17,8 @@ namespace FloatDesk.App.Views;
 public partial class OrbWindow : Window
 {
     private const double OrbChromePadding = 20;
+    private const double EndfieldDialScale = 1.56;
+    private double _orbChromePadding = OrbChromePadding;
     private readonly DispatcherTimer _clockTimer = new();
     private readonly Action _openPanel;
     private readonly Action<bool>? _panelToggle;
@@ -24,8 +26,25 @@ public partial class OrbWindow : Window
     private readonly Action<PixelRect> _positionChanged;
     private readonly Action _toggleVisibility;
     private readonly Action _exit;
+    private readonly Action _settingsRequested;
+    private readonly Action _aiRequested;
+    private readonly Action _notesRequested;
+    private readonly Action _captureRequested;
+    private System.Windows.Controls.ContextMenu? _orbMenu;
     private readonly string _orbImagePath;
     private readonly Effect? _classicOrbEffect;
+    private readonly Brush _cloudMoonOrbFill;
+    private readonly Brush _cloudMoonEdgeFill;
+    private readonly Brush _cloudMoonEdgeMarker;
+    private readonly Brush _cloudMoonEdgeRim;
+    private readonly Effect _cloudMoonEdgeEffect;
+    private UiVisualStyle _uiStyle;
+    private bool _endfieldTicksRunning;
+    private static readonly Brush ClassicEmeraldOrbFill = CreateClassicEmeraldFill();
+    private bool _orbHovered;
+    private bool _panelOpenVisual;
+    private DoubleAnimationUsingKeyFrames? _orbOpenPulse;
+    private bool _isCrystalMode;
     private readonly OrbDragMotion _dragMotion = new();
     private AppSettings? _settings;
     private PixelRect? _pendingDragBounds;
@@ -55,12 +74,23 @@ public partial class OrbWindow : Window
     {
         InitializeComponent();
         _classicOrbEffect = OrbCircle.Effect;
+        _cloudMoonOrbFill = OrbCircle.Fill;
+        _cloudMoonEdgeFill = EdgeStrip.Background;
+        _cloudMoonEdgeMarker = EdgeStripMarker.Background;
+        _cloudMoonEdgeRim = EdgeStrip.BorderBrush;
+        _cloudMoonEdgeEffect = EdgeStrip.Effect;
+        IsVisibleChanged += (_, _) => UpdateEndfieldTickAnimation();
+        Closed += (_, _) => StopEndfieldTickAnimation();
         _openPanel = openPanel;
         _panelToggle = panelToggle;
         _panelOpenState = panelOpenState;
         _positionChanged = positionChanged;
         _toggleVisibility = toggleVisibility;
         _exit = exit;
+        _settingsRequested = settingsRequested;
+        _aiRequested = aiRequested;
+        _notesRequested = notesRequested;
+        _captureRequested = captureRequested;
         _orbImagePath = orbImagePath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "FloatDesk",
@@ -69,6 +99,8 @@ public partial class OrbWindow : Window
         OrbRoot.MouseLeftButtonDown += OnMouseLeftButtonDown;
         OrbRoot.MouseMove += OnMouseMove;
         OrbRoot.MouseLeftButtonUp += OnMouseLeftButtonUp;
+        OrbRoot.MouseEnter += OnOrbMouseEnter;
+        OrbRoot.MouseLeave += OnOrbMouseLeave;
         _clockTimer.Tick += (_, _) => RefreshClock();
         SourceInitialized += (_, _) =>
         {
@@ -76,45 +108,86 @@ public partial class OrbWindow : Window
             HwndSource.FromHwnd(
                 new WindowInteropHelper(this).Handle)?.AddHook(WndProc);
         };
-        var menu = new System.Windows.Controls.ContextMenu();
-        AddMenu(menu, "打开快捷面板", _openPanel);
-        AddMenu(menu, "设置", settingsRequested);
-        AddMenu(menu, "悬浮浏览器", aiRequested);
-        AddMenu(menu, "记事本", notesRequested);
-        AddMenu(menu, "框选截图", captureRequested);
-        menu.Items.Add(new System.Windows.Controls.Separator());
-        AddMenu(menu, "显示/隐藏悬浮球", _toggleVisibility);
-        AddMenu(menu, "退出", _exit);
-        OrbRoot.ContextMenu = menu;
+        RebuildContextMenu(OrbContextMenuSettings.All);
         InitializeEdgeCollapse();
         InitializeResourceUsage();
     }
 
+    /// <summary>
+    /// Rebuilds the orb's right-click menu. The window owns its own popup, so it has to pull in the
+    /// glass menu styles itself: without them the menu fell back to the stock square Windows menu.
+    /// </summary>
+    private void RebuildContextMenu(OrbContextMenuSettings options)
+    {
+        var menu = new System.Windows.Controls.ContextMenu();
+        menu.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/YueYuOrb;component/Resources/SettingsWindowResources.xaml", UriKind.Relative)
+        });
+        menu.SetResourceReference(FrameworkElement.StyleProperty, "OrbGlassMenuStyle");
+        if (options.ShowQuickPanel)
+            AddMenu(menu, "\uE71D", "打开快捷面板", _openPanel);
+        if (options.ShowSettings)
+            AddMenu(menu, "\uE713", "设置", _settingsRequested);
+        if (options.ShowAiBrowser)
+            AddMenu(menu, "\uE8BD", "悬浮浏览器", _aiRequested);
+        if (options.ShowNotes)
+            AddMenu(menu, "\uE70B", "记事本", _notesRequested);
+        if (options.ShowCapture)
+            AddMenu(menu, "\uE722", "框选截图", _captureRequested);
+        var hasCommands = options.HasCommands || options.ShowSettings;
+        if (options.ShowToggleVisibility)
+        {
+            if (hasCommands) menu.Items.Add(new System.Windows.Controls.Separator());
+            AddMenu(menu, "\uE7B3", "隐藏悬浮球", _toggleVisibility);
+        }
+        if (hasCommands || options.ShowToggleVisibility) menu.Items.Add(new System.Windows.Controls.Separator());
+        AddMenu(menu, "\uE7E8", "退出", _exit);
+        _orbMenu = menu;
+        OrbRoot.ContextMenu = menu;
+        UsageRings.ContextMenu = menu;
+    }
+
     public void ApplySettings(AppSettings settings)
     {
+        if (_settings is null || _settings.OrbMenu != settings.OrbMenu)
+            RebuildContextMenu(settings.OrbMenu);
         _settings = settings;
+        _uiStyle = settings.General.UiStyle;
         _sizeDip = settings.Orb.SizeDip;
         _snap = settings.Orb.SnapToEdge;
         _positionLocked = settings.Orb.PositionLocked;
         var crystal = settings.Orb.DisplayMode == OrbDisplayMode.Crystal;
-        _imageShape = crystal ? OrbImageShape.Circle : settings.Orb.ImageShape;
-        OrbLayout.Margin = new Thickness(OrbChromePadding);
-        Width = _sizeDip + (OrbChromePadding * 2);
+        _isCrystalMode = crystal;
+        var cloudMoon = settings.Orb.AppearanceStyle == OrbAppearanceStyle.CloudMoon;
+        var bitmap = TryLoadBitmap(_orbImagePath);
+        var endfield = _uiStyle == UiVisualStyle.Endfield && !SystemParameters.HighContrast;
+        var endfieldCore = endfield && bitmap is null;
+        _imageShape = crystal || endfieldCore ? OrbImageShape.Circle : settings.Orb.ImageShape;
+        var dialExtent = _sizeDip * (EndfieldDialScale - 1) / 2;
+        _orbChromePadding = endfieldCore ? Math.Max(OrbChromePadding, Math.Ceiling(dialExtent)) : OrbChromePadding;
+        OrbLayout.Margin = new Thickness(_orbChromePadding);
+        Width = _sizeDip + (_orbChromePadding * 2);
         OrbRoot.Width = _sizeDip;
         OrbRoot.Height = _sizeDip;
         OrbVisualHost.Width = OrbVisualHost.Height = _sizeDip;
-        ApplyResourceUsage(settings.ResourceUsage);
         Opacity = settings.Orb.Opacity;
-        var imageInset = crystal ? _sizeDip * 0.035 : 0;
+        var imageInset = crystal && !endfieldCore ? _sizeDip * 0.035 : 0;
         var imageDiameter = _sizeDip - imageInset * 2;
         OrbImage.Margin = new Thickness(imageInset);
         OrbCircle.Margin = new Thickness(imageInset);
         OrbImage.UseLayoutRounding = !crystal;
         OrbCircle.UseLayoutRounding = !crystal;
+        OrbCircle.Fill = crystal
+            ? (Brush)FindResource(cloudMoon ? "CrystalCloudMoonFill" : "CrystalEmeraldFill")
+            : (cloudMoon ? _cloudMoonOrbFill : ClassicEmeraldOrbFill);
         OrbCircle.Effect = crystal ? null : _classicOrbEffect;
         OrbRoot.Background = crystal ? Brushes.Transparent : null;
         CrystalSurface.Visibility = crystal ? Visibility.Visible : Visibility.Collapsed;
-        OrbRoot.Clip = crystal
+        OrbHoverRing.Visibility = crystal || endfieldCore ? Visibility.Collapsed : Visibility.Visible;
+        if (crystal)
+            OrbHoverRing.Opacity = 0;
+        OrbRoot.Clip = crystal || endfieldCore
             ? new EllipseGeometry(new Point(_sizeDip / 2, _sizeDip / 2), _sizeDip / 2, _sizeDip / 2)
             : null;
         OrbImage.Clip = _imageShape == OrbImageShape.Circle
@@ -126,7 +199,13 @@ public partial class OrbWindow : Window
         var showClock = settings.Orb.ShowClock;
         try { ClockText.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(settings.Orb.ClockColor)); }
         catch { ClockText.Foreground = Brushes.White; }
-        ClockBorder.Visibility = showClock
+        if (endfieldCore)
+        {
+            EndfieldClockText.Foreground = ClockText.Foreground is SolidColorBrush brush && brush.Color != Colors.White
+                ? brush
+                : (Brush)FindResource("EndfieldClockInkBrush");
+        }
+        ClockBorder.Visibility = showClock && !endfieldCore
             ? Visibility.Visible
             : Visibility.Collapsed;
         if (showClock)
@@ -139,17 +218,79 @@ public partial class OrbWindow : Window
             _clockTimer.Stop();
         }
 
-        var bitmap = TryLoadBitmap(_orbImagePath);
+        if (endfieldCore)
+        {
+            OrbCircle.Fill = (Brush)FindResource("EndfieldOrbFill");
+            OrbCircle.Effect = null;
+            CrystalSurface.Visibility = Visibility.Collapsed;
+        }
+        EndfieldOrbSurface.Visibility = endfieldCore ? Visibility.Visible : Visibility.Collapsed;
+        EndfieldOuterDial.Visibility = EndfieldOrbSurface.Visibility;
+        EndfieldOuterDial.Width = EndfieldOuterDial.Height = _sizeDip * EndfieldDialScale;
+        System.Windows.Controls.Canvas.SetLeft(EndfieldOuterDial, -dialExtent);
+        System.Windows.Controls.Canvas.SetTop(EndfieldOuterDial, -dialExtent);
+        EndfieldReadout.Visibility = EndfieldOrbSurface.Visibility;
+        EndfieldClock.Visibility = showClock ? Visibility.Visible : Visibility.Collapsed;
+        ApplyResourceUsage(settings.ResourceUsage, endfieldCore);
+        EdgeStrip.Background = endfield ? (Brush)FindResource("EndfieldEdgeStripFill") : _cloudMoonEdgeFill;
+        EdgeStripMarker.Background = endfield ? (Brush)FindResource("EndfieldEdgeMarkerBrush") : _cloudMoonEdgeMarker;
+        EdgeStrip.Effect = endfield ? null : _cloudMoonEdgeEffect;
+        EdgeStrip.BorderBrush = endfield ? Brushes.White : _cloudMoonEdgeRim;
+        EdgeStripMarker.Width = endfield ? 2.5 : 2;
+        EdgeStripMarker.Height = endfield ? 34 : double.NaN;
+        EdgeStripMarker.CornerRadius = new CornerRadius(endfield ? 1.25 : 1);
+        EdgeStripMarker.Margin = endfield ? new Thickness(0) : new Thickness(0, 14, 0, 14);
+        EdgeStripMarker.VerticalAlignment = endfield ? VerticalAlignment.Center : VerticalAlignment.Stretch;
         OrbImage.Source = bitmap;
         UsageLiquid.OpacityMask = _imageShape == OrbImageShape.Contour && bitmap is not null
             ? new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill } : null;
         OrbImage.Visibility = bitmap is null ? Visibility.Collapsed : Visibility.Visible;
         OrbCircle.Visibility = bitmap is null ? Visibility.Visible : Visibility.Collapsed;
-        FallbackText.Visibility = bitmap is null && !showClock
+        CloudMoonSurface.Visibility = bitmap is null && !endfieldCore && !showClock && cloudMoon
             ? Visibility.Visible
             : Visibility.Collapsed;
+        ClockMoonAccent.Visibility = bitmap is null && !endfieldCore && showClock && cloudMoon
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        FallbackText.Visibility = bitmap is null && !endfieldCore && !showClock && !cloudMoon
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        CloudMoonSurface.Margin = new Thickness(imageInset);
+        CloudMoonRim.Visibility = crystal ? Visibility.Collapsed : Visibility.Visible;
         CaptureAlpha(bitmap);
+        UpdateOrbPresenceVisuals(animate: false);
         RestoreEdgeOrb(animate: false);
+    }
+
+    private void UpdateEndfieldTickAnimation()
+    {
+        var animate = EndfieldOuterDial.Visibility == Visibility.Visible &&
+                      IsVisible && !_edgeCollapsed &&
+                      SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
+        if (!animate)
+        {
+            StopEndfieldTickAnimation();
+            return;
+        }
+        if (_endfieldTicksRunning)
+            return;
+        var angle = EndfieldTickRotation.Angle;
+        EndfieldTickRotation.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(
+            angle, angle + 360, new Duration(TimeSpan.FromSeconds(38)))
+        {
+            RepeatBehavior = RepeatBehavior.Forever
+        });
+        _endfieldTicksRunning = true;
+    }
+
+    private void StopEndfieldTickAnimation()
+    {
+        if (!_endfieldTicksRunning)
+            return;
+        var angle = EndfieldTickRotation.Angle % 360;
+        EndfieldTickRotation.BeginAnimation(RotateTransform.AngleProperty, null);
+        EndfieldTickRotation.Angle = angle;
+        _endfieldTicksRunning = false;
     }
 
     public void SetTimeFormat(AppSettings settings) => RefreshClock(settings);
@@ -306,6 +447,7 @@ public partial class OrbWindow : Window
 
     private void BeginDragVisuals()
     {
+        _orbOpenPulse = null;
         OrbDragScale.BeginAnimation(
             ScaleTransform.ScaleXProperty,
             ScaleAnimation(1.045, 90));
@@ -314,20 +456,115 @@ public partial class OrbWindow : Window
             ScaleAnimation(1.045, 90));
     }
 
+    public void SetPanelOpenVisual(bool open)
+    {
+        if (_panelOpenVisual == open)
+            return;
+        _panelOpenVisual = open;
+        UpdateOrbPresenceVisuals(animate: true, pulseOnOpen: open);
+    }
+
+    private void OnOrbMouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _orbHovered = true;
+        UpdateOrbPresenceVisuals(animate: true);
+    }
+
+    private void OnOrbMouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _orbHovered = false;
+        UpdateOrbPresenceVisuals(animate: true);
+    }
+
+    private double OrbRestingScale => _orbHovered && !_edgeCollapsed ? 1.045 : 1.0;
+
+    private void UpdateOrbPresenceVisuals(bool animate, bool pulseOnOpen = false)
+    {
+        var showRing = !_isCrystalMode && !_edgeCollapsed && (_panelOpenVisual || _orbHovered);
+        var targetRingOpacity = showRing ? (_panelOpenVisual ? 0.78 : 0.56) : 0;
+
+        if (animate && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
+        {
+            OrbHoverRing.BeginAnimation(OpacityProperty, ScaleAnimation(targetRingOpacity, 160));
+            if (_dragMotion.IsDragging)
+                return;
+            if (pulseOnOpen && !_edgeCollapsed)
+                BeginOrbOpenPulse(OrbRestingScale);
+            else if (_orbOpenPulse is null || !_panelOpenVisual || _edgeCollapsed)
+            {
+                _orbOpenPulse = null;
+                OrbDragScale.BeginAnimation(ScaleTransform.ScaleXProperty, ScaleAnimation(OrbRestingScale, 150));
+                OrbDragScale.BeginAnimation(ScaleTransform.ScaleYProperty, ScaleAnimation(OrbRestingScale, 150));
+            }
+        }
+        else
+        {
+            OrbHoverRing.BeginAnimation(OpacityProperty, null);
+            OrbHoverRing.Opacity = targetRingOpacity;
+            if (!_dragMotion.IsDragging)
+            {
+                _orbOpenPulse = null;
+                SetOrbScale(OrbRestingScale);
+            }
+        }
+    }
+
+    private void BeginOrbOpenPulse(double targetScale)
+    {
+        var pulse = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(210) };
+        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        pulse.KeyFrames.Add(new LinearDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(0.925, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(55)), ease));
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1.048, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(135)), ease));
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(targetScale, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(210)), ease));
+        _orbOpenPulse = pulse;
+        pulse.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(_orbOpenPulse, pulse))
+                return;
+            _orbOpenPulse = null;
+            if (OrbRestingScale == targetScale)
+                SetOrbScale(targetScale);
+            else
+                UpdateOrbPresenceVisuals(animate: true);
+        };
+        OrbDragScale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
+        OrbDragScale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
+    }
+
+    private void SetOrbScale(double scale)
+    {
+        OrbDragScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        OrbDragScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        OrbDragScale.ScaleX = OrbDragScale.ScaleY = scale;
+    }
+
+    private static RadialGradientBrush CreateClassicEmeraldFill()
+    {
+        var brush = new RadialGradientBrush { GradientOrigin = new Point(0.32, 0.24) };
+        brush.GradientStops.Add(new GradientStop(Color.FromRgb(0x59, 0xC4, 0xA6), 0));
+        brush.GradientStops.Add(new GradientStop(Color.FromRgb(0x14, 0x6C, 0x5B), 0.72));
+        brush.GradientStops.Add(new GradientStop(Color.FromRgb(0x0F, 0x51, 0x44), 1));
+        brush.Freeze();
+        return brush;
+    }
+
     private void EndDragVisuals()
     {
+        _orbOpenPulse = null;
         _pendingDragBounds = null;
         if (_dragFrameSubscribed)
         {
             CompositionTarget.Rendering -= OnDragRenderFrame;
             _dragFrameSubscribed = false;
         }
+        var targetScale = _orbHovered ? 1.045 : 1.0;
         OrbDragScale.BeginAnimation(
             ScaleTransform.ScaleXProperty,
-            ScaleAnimation(1, 150));
+            ScaleAnimation(targetScale, 150));
         OrbDragScale.BeginAnimation(
             ScaleTransform.ScaleYProperty,
-            ScaleAnimation(1, 150));
+            ScaleAnimation(targetScale, 150));
     }
 
     private static DoubleAnimation ScaleAnimation(
@@ -436,7 +673,7 @@ public partial class OrbWindow : Window
         if (_edgeCollapsed)
             return !IsInsideEdgeStrip(cursor.X, cursor.Y, new PixelRect(window.Left, window.Top,
                 window.Right - window.Left, window.Bottom - window.Top), scale);
-        var margin = OrbChromePadding * scale;
+        var margin = _orbChromePadding * scale;
         var orbLeft = window.Left + margin;
         var orbTop = window.Top + margin;
         return IsTransparentOrbPoint(new Point(
@@ -453,7 +690,7 @@ public partial class OrbWindow : Window
         {
             var distance = Math.Sqrt(Math.Pow(x - orbSize / 2, 2) + Math.Pow(y - orbSize / 2, 2));
             var thickness = ResourceUsageGeometry.ThicknessPercent(_settings.ResourceUsage.RingThicknessPercent);
-            if (Math.Abs(distance - ResourceUsageGeometry.RingRadius(orbSize, thickness)) <= orbSize * (thickness / 200 + .005))
+            if (Math.Abs(distance - ResourceUsageGeometry.RingRadius(orbSize, thickness, UsageRings.IsEndfield)) <= orbSize * (thickness / 200 + .005))
                 return false;
         }
         if (x < 0 || y < 0 || x >= orbSize || y >= orbSize)
@@ -533,10 +770,32 @@ public partial class OrbWindow : Window
 
     private static void AddMenu(
         System.Windows.Controls.ContextMenu menu,
+        string glyph,
         string text,
         Action action)
     {
-        var item = new System.Windows.Controls.MenuItem { Header = text };
+        var header = new System.Windows.Controls.StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal
+        };
+        var icon = new System.Windows.Controls.TextBlock
+        {
+            Text = glyph,
+            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            FontSize = 13,
+            Width = 20,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        icon.SetResourceReference(FrameworkElement.StyleProperty, "OrbGlassMenuIconStyle");
+        var label = new System.Windows.Controls.TextBlock
+        {
+            Text = text,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        header.Children.Add(icon);
+        header.Children.Add(label);
+        var item = new System.Windows.Controls.MenuItem { Header = header };
+        item.SetResourceReference(FrameworkElement.StyleProperty, "OrbGlassMenuItemStyle");
         item.Click += (_, _) => action();
         menu.Items.Add(item);
     }

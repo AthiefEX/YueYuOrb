@@ -31,7 +31,10 @@ internal sealed partial class AppRuntime
             window.SetVoiceState(true, "正在录音，再次点击停止并识别。");
         }
         catch (Exception error) when (error is InvalidOperationException or IOException or ExternalException)
-        { StopAssistantAudio(); window.SetVoiceState(false, "无法开始录音，请检查麦克风设备与Windows权限。"); }
+        {
+            StopAssistantAudio(); window.SetVoiceState(false, "无法开始录音，请检查麦克风设备与Windows权限。");
+            await ReportEnvironmentFailureAsync(FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.Voice, "MicrophoneUnavailable");
+        }
     }
 
     private async Task FinishAssistantRecordingAsync(AssistantWindow window, int version)

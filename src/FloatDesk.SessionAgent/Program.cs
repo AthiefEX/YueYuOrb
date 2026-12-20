@@ -15,9 +15,11 @@ internal static class Program
                 return await HyperVGuestHost.RunAsync(provision: true);
             if (arguments is ["--hyperv-configure"])
                 return await HyperVGuestHost.RunAsync(provision: true, configureOnly: true);
+            if (arguments is ["--child-state"])
+                return ReportChildSessionState();
             if (arguments.Length >= 3 && arguments[0] == "--guard-startup-app" && arguments[2] == "--")
                 return StartupApplicationGuard.Run(arguments[1], arguments.Skip(3).ToArray());
-            if (arguments is ["--probe-child", var pipeName])
+            if (arguments is ["--probe-child-v2", var pipeName])
             {
                 if (!pipeName.StartsWith("YueYuOrb.ParentProbe.", StringComparison.Ordinal))
                     return 2;
@@ -26,9 +28,9 @@ internal static class Program
                     ".", pipeName, System.IO.Pipes.PipeDirection.Out, System.IO.Pipes.PipeOptions.Asynchronous);
                 await pipe.ConnectAsync(timeout.Token);
                 var native = new ChildSessionNative();
-                var present = native.TryGetChildSessionId(out var childId);
-                var bytes = new byte[4];
-                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes, present ? childId : uint.MaxValue);
+                using var current = System.Diagnostics.Process.GetCurrentProcess();
+                var result = await ParentChildSessionProbe.QueryAsync(native, checked((uint)current.SessionId), timeout.Token);
+                var bytes = ParentChildSessionProbe.Encode(result);
                 await pipe.WriteAsync(bytes, timeout.Token);
                 return 0;
             }
@@ -47,9 +49,17 @@ internal static class Program
             {
                 using var scriptRunner = new JobObjectScriptRunner();
                 var executor = new AutomationStepExecutor(
-                    new WindowsSessionAutomationBackend(),
+                    new WindowsSessionAutomationBackend(
+                        expectedSessionId: options.Binding.WindowsSessionId,
+                        hostSessionId: options.HostWindowsSessionId),
                     scriptRunner,
-                    new FloatDesk.Core.Contracts.SystemClock());
+                    new FloatDesk.Core.Contracts.SystemClock(),
+                    executable => StartupApplicationGuard.IsRunningInSession(
+                        executable,
+                        options.HostWindowsSessionId) ||
+                    StartupApplicationGuard.IsRunningInSession(
+                        executable,
+                        options.Binding.WindowsSessionId));
                 await SessionAgentServer.RunAsync(
                     options,
                     secret,
@@ -66,5 +76,27 @@ internal static class Program
         {
             return 2;
         }
+    }
+
+    /// <summary>
+    /// One line per fact about this machine's child-session support. Support asks for it when a launch
+    /// fails on someone else's PC: the settings page shows the same facts, and this is the version that
+    /// can be pasted into a message.
+    /// </summary>
+    private static int ReportChildSessionState()
+    {
+        var native = new ChildSessionNative();
+        Console.WriteLine($"supportsChildSessions={native.SupportsChildSessions}");
+        var present = native.TryGetChildSessionId(out var childId);
+        Console.WriteLine(
+            $"childSession={(present ? childId.ToString() : "none")}");
+        Console.WriteLine(native.TryGetEnabled(out var enabled)
+            ? $"childSessionsEnabled={enabled}"
+            : "childSessionsEnabled=unknown");
+        var error = native.LastChildSessionQueryError;
+        Console.WriteLine($"queryError={error}" +
+            (error is 0 ? string.Empty : $" ({ChildSessionQueryFailure.Describe(error)})"));
+        Console.WriteLine($"os={Environment.OSVersion.Version}");
+        return 0;
     }
 }

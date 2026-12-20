@@ -1,6 +1,7 @@
 <Window x:Class="FloatDesk.App.Views.TranslationOverlayWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:FloatDesk.App.Views"
         xmlns:automation="clr-namespace:System.Windows.Automation;assembly=PresentationCore"
         Width="420" MinWidth="280" MaxWidth="720" MaxHeight="500"
         SizeToContent="Height" WindowStyle="None" ResizeMode="NoResize"
@@ -13,11 +14,58 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="/YueYuOrb;component/Resources/SettingsWindowResources.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <ControlTemplate x:Key="EndfieldResultButtonTemplate" TargetType="Button">
+                <Border x:Name="ResultButtonShell" CornerRadius="3" BorderThickness="1"
+                        BorderBrush="{DynamicResource EndfieldAccentBarBrush}" Padding="{TemplateBinding Padding}"
+                        Background="{DynamicResource EndfieldPrimaryButtonBrush}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="ResultButtonShell" Property="Background" Value="{DynamicResource EndfieldPrimaryButtonHoverBrush}" />
+                        <Setter Property="Foreground" Value="{DynamicResource EndfieldPrimaryButtonHoverInkBrush}" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter TargetName="ResultButtonShell" Property="Opacity" Value="0.55" />
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+            <Style x:Key="ResultActionButtonStyle" TargetType="Button" BasedOn="{StaticResource ToolbarButtonStyle}">
+                <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                <Style.Triggers>
+                    <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                        <Setter Property="Foreground" Value="{DynamicResource EndfieldPrimaryButtonInkBrush}" />
+                        <Setter Property="Template" Value="{StaticResource EndfieldResultButtonTemplate}" />
+                        <Setter Property="FocusVisualStyle" Value="{StaticResource EndfieldKeyboardFocusVisualStyle}" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+            <Style x:Key="ResultIconButtonStyle" TargetType="Button" BasedOn="{StaticResource ToolbarIconButtonStyle}">
+                <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                <Style.Triggers>
+                    <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                        <Setter Property="MinWidth" Value="0" />
+                        <Setter Property="Foreground" Value="{DynamicResource EndfieldPrimaryButtonInkBrush}" />
+                        <Setter Property="Template" Value="{StaticResource EndfieldResultButtonTemplate}" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
         </ResourceDictionary>
     </Window.Resources>
-    <Border x:Name="OverlayCard" Background="{DynamicResource SettingsCardBrush}"
-            BorderBrush="{DynamicResource SettingsLineBrush}" BorderThickness="0"
-            CornerRadius="16" Padding="0">
+    <Border x:Name="OverlayCard" BorderBrush="{DynamicResource SettingsLineBrush}" BorderThickness="0" Padding="0">
+        <Border.Style>
+            <Style TargetType="Border">
+                <Setter Property="Background" Value="{DynamicResource SettingsCardBrush}" />
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                <Style.Triggers>
+                    <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                        <Setter Property="Background" Value="{DynamicResource EndfieldCardTopoBrush}" />
+                        <Setter Property="CornerRadius" Value="8" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+        </Border.Style>
         <Grid>
             <Grid x:Name="CardBackdrop" IsHitTestVisible="False" Visibility="Collapsed" />
             <Grid x:Name="TransitionLayer">
@@ -30,6 +78,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
+                <Border Grid.Row="0" Style="{StaticResource EndfieldHatchOverlayStyle}" />
                 <Border x:Name="TitleBar" Grid.Row="0" Padding="10,4,4,0"
                         Background="Transparent" Cursor="SizeAll" ToolTip="拖动移动"
                         MouseLeftButtonDown="OnTitleBarMouseLeftButtonDown"
@@ -40,23 +89,35 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource EndfieldAccentBarStyle}" Height="11" />
                         <TextBlock Text="&#xE700;" FontFamily="{StaticResource SettingsIconFont}"
                                    FontSize="11" Opacity="0.45" VerticalAlignment="Center"
-                                   Foreground="{DynamicResource SettingsMutedBrush}" />
+                                   Foreground="{DynamicResource SettingsMutedBrush}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                                    <Style.Triggers>
+                                        <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Cursor="Arrow">
                             <Button x:Name="TranslateExtractedButton" Content="翻译"
                                     Height="26" MinHeight="0" Padding="8,0" Margin="0,0,6,0"
-                                    Visibility="Collapsed" Style="{StaticResource ToolbarButtonStyle}"
+                                    Visibility="Collapsed" Style="{StaticResource ResultActionButtonStyle}"
                                     Click="OnTranslateExtractedClick" ToolTip="翻译提取的文字"
                                     automation:AutomationProperties.Name="翻译提取的文字" />
                             <Button x:Name="CopyButton" Width="28" Height="26" MinHeight="0"
                                     Padding="0" Margin="0,0,2,0" IsEnabled="False"
-                                    Style="{StaticResource ToolbarIconButtonStyle}" Click="OnCopyClick"
+                                    Style="{StaticResource ResultIconButtonStyle}" Click="OnCopyClick"
                                     ToolTip="复制全部文字" automation:AutomationProperties.Name="复制全部文字">
                                 <TextBlock Text="&#xE8C8;" FontFamily="{StaticResource SettingsIconFont}" FontSize="12" />
                             </Button>
                             <Button x:Name="CloseButton" Width="28" Height="26" MinHeight="0"
-                                    Padding="0" Style="{StaticResource ToolbarIconButtonStyle}"
+                                    Padding="0" Style="{StaticResource ResultIconButtonStyle}"
                                     Click="OnCloseClick" ToolTip="关闭"
                                     automation:AutomationProperties.Name="关闭结果">
                                 <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource SettingsIconFont}" FontSize="11" />
@@ -70,6 +131,20 @@
                         <TextBlock x:Name="OriginalTextBlock" TextWrapping="Wrap" />
                     </Border>
                     <Border x:Name="TranslatedPanel" Visibility="Collapsed">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                                <Style.Triggers>
+                                    <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource EndfieldTranslationResultBrush}" />
+                                        <Setter Property="BorderBrush" Value="{DynamicResource EndfieldAccentBarBrush}" />
+                                        <Setter Property="BorderThickness" Value="1" />
+                                        <Setter Property="CornerRadius" Value="4" />
+                                        <Setter Property="Padding" Value="8,6" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
                         <TextBox x:Name="TranslatedTextBlock" Style="{x:Null}"
                                  IsReadOnly="True" IsReadOnlyCaretVisible="False"
                                  AcceptsReturn="True" TextWrapping="Wrap"

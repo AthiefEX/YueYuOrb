@@ -10,7 +10,15 @@ public sealed record AssistantMessage(Guid Id, Guid SessionId, string Role, stri
     public string? ToolCallId { get; init; }
     public IReadOnlyList<AssistantCitation> References { get; init; } = [];
     [JsonIgnore] public string? ExtractionFingerprint { get; init; }
+    [JsonIgnore] public IReadOnlyList<AssistantProviderFile> ProviderFiles { get; init; } = [];
 }
+public sealed record AssistantProviderFile(string Kind, string Id)
+{
+    public string? Name { get; init; }
+    public string? ImageDataUrl { get; init; }
+    public string? ExtractedText { get; init; }
+}
+public sealed record AssistantTurnFeatures(bool DeepSeek, bool Thinking, bool ReadLinks, bool WebSearch = false);
 public sealed record AssistantMemory(Guid Id, string Content, Guid? SourceMessageId, int Revision, bool Enabled, DateTimeOffset UpdatedAt)
 {
     public Guid? ProjectId { get; init; }
@@ -25,10 +33,14 @@ public sealed record AssistantMemory(Guid Id, string Content, Guid? SourceMessag
 public sealed record AssistantAsset(Guid Id, string Name, string Kind, string Text, string SourcePath, string Sha256);
 public sealed record AssistantToolCall(string Id, string Name, string Arguments);
 public sealed record AssistantToolFragment(int Index, string? Id, string? Name, string? Arguments);
-public sealed record AssistantSource(string Title, string Url);
+public sealed record AssistantSource(string Title, string Url)
+{
+    public string? Snippet { get; init; }
+}
 public sealed record AssistantChatDelta(string Text = "", AssistantToolFragment? ToolCall = null, bool IsComplete = false)
 {
     public IReadOnlyList<AssistantSource> Sources { get; init; } = [];
+    public string Thinking { get; init; } = "";
 }
 public sealed record AssistantToolSchema(string Name, string Description, JsonElement Parameters);
 public sealed record AssistantChatRequest(AssistantSettings Settings, IReadOnlyList<AssistantMessage> Messages,
@@ -36,6 +48,7 @@ public sealed record AssistantChatRequest(AssistantSettings Settings, IReadOnlyL
 {
     [JsonIgnore] public bool ContainsSensitiveContext { get; init; }
     [JsonIgnore] public AssistantRequestApproval? Approval { get; init; }
+    [JsonIgnore] public AssistantTurnFeatures? Features { get; init; }
 }
 public sealed record AssistantRequestApproval(string Endpoint, string Model, string Fingerprint, DateTimeOffset ExpiresAt);
 

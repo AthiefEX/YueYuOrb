@@ -1,0 +1,1 @@
+deepseek-ai/chat-demo v0.1.3 (8ad7b56e196b87d8a3215dc09476d6d146ad3f0e), MIT

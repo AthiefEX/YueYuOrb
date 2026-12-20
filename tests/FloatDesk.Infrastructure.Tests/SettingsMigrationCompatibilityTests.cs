@@ -9,6 +9,18 @@ namespace FloatDesk.Infrastructure.Tests;
 public sealed class SettingsMigrationCompatibilityTests
 {
     [Fact]
+    public void LegacySettingsEnableBrowserReleaseByDefault()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var node = JsonSerializer.SerializeToNode(AppSettings.CreateDefault(), options)!.AsObject();
+        node.Remove("browserReleaseOnClose");
+
+        var migrated = SettingsMigrator.Deserialize(node.ToJsonString(), options);
+
+        Assert.True(migrated.BrowserReleaseOnClose);
+    }
+
+    [Fact]
     public void RetiredShortcutActionsDoNotDiscardExistingPreferences()
     {
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, Converters = { new JsonStringEnumConverter() } };

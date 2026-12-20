@@ -13,6 +13,11 @@ public partial class App : System.Windows.Application, IDisposable
     {
         base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        if (e.Args.Length > 0 && e.Args[0] == "--hyperv-network-helper")
+        {
+            Shutdown(await FloatDesk.Windows.DesktopSessions.HyperVNetworkSetupElevation.RunHelperAsync(e.Args));
+            return;
+        }
         if (e.Args.Length == 2 && e.Args[0] == "--steam-background-probe" && e.Args[1] is "status" or "cycle")
         {
             Shutdown(await SteamBackgroundNativeProbe.RunAsync(e.Args[1]));
@@ -81,13 +86,33 @@ public partial class App : System.Windows.Application, IDisposable
             return;
         }
 
+        AttachDiagnosticHandlers();
         try
         {
+            using (var startupStore = new FloatDesk.Infrastructure.Settings.JsonSettingsStore(new AppDataPaths().Root))
+            {
+                var startupSettings = await startupStore.LoadAsync(CancellationToken.None);
+                if (AdministratorStartup.ShouldRelaunch(startupSettings.General.RunAsAdministrator, AdministratorStartup.IsElevated()))
+                {
+                    if (e.Args.Contains("--admin-relaunch", StringComparer.Ordinal)) { Shutdown(5); return; }
+                    // Release our own instance lock before launching the elevated replacement.
+                    _singleInstance.Dispose(); _singleInstance = null;
+                    try
+                    {
+                        using var elevated = System.Diagnostics.Process.Start(AdministratorStartup.BuildStartInfo(
+                            Environment.ProcessPath ?? throw new InvalidOperationException("ApplicationPathUnavailable"), e.Args));
+                        if (elevated is null) throw new InvalidOperationException("AdministratorLaunchFailed");
+                    }
+                    catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223) { Shutdown(1223); return; }
+                    Shutdown(); return;
+                }
+            }
             _runtime = new AppRuntime(new AppDataPaths());
             await _runtime.InitializeAsync();
         }
         catch (Exception exception)
         {
+            RecordFatal("startup.failed",exception);
             _runtime?.Dispose();
             _runtime = null;
             System.Windows.MessageBox.Show(
@@ -113,6 +138,7 @@ public partial class App : System.Windows.Application, IDisposable
 
     public void Dispose()
     {
+        DetachDiagnosticHandlers();
         _runtime?.Dispose();
         _runtime = null;
         _singleInstance?.Dispose();

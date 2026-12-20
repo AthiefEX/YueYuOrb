@@ -276,21 +276,16 @@ public sealed partial class WindowsChildSessionAgentLauncher :
                 "BrokerCallerNotActiveConsole");
         }
 
-        uint childSessionId;
+        ParentChildSessionProbeResult result;
         try
         {
-            childSessionId = await ProbeParentChildSessionAsync(caller, cancellationToken).ConfigureAwait(false);
+            result = await ProbeParentChildSessionAsync(caller, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception)
         {
             throw new InvalidOperationException("ParentSessionProbeTimedOut", exception);
         }
-        if (childSessionId != request.WindowsSessionId ||
-            childSessionId == caller.SessionId)
-        {
-            throw new InvalidOperationException(
-                "BrokerChildSessionMismatch");
-        }
+        ParentChildSessionProbe.Validate(result, caller.SessionId, request.WindowsSessionId);
     }
 
     private async Task<IntPtr> QueryUserTokenWithRetryAsync(

@@ -14,6 +14,19 @@ public sealed record AssistantImportedDocument(AssistantDocument Document, IRead
 public static class AssistantDocumentImporter
 {
     private static readonly HashSet<string> TextExtensions = new([".txt", ".md", ".markdown", ".cs", ".json", ".yaml", ".yml", ".py", ".js", ".ts", ".tsx", ".jsx", ".cpp", ".c", ".h", ".html", ".css", ".ps1", ".sql", ".xml", ".ini", ".rs", ".java", ".toml", ".csv"], StringComparer.OrdinalIgnoreCase);
+    public static async Task<string> ExtractAttachmentTextAsync(string name, byte[] bytes, CancellationToken token)
+    {
+        if (bytes.Length is < 1 or > 20 * 1024 * 1024) throw new InvalidDataException("本机文档解析支持 1 字节至 20 MiB。");
+        try
+        {
+            var result = await Task.Run(() => Parse(name, bytes, null, "ask", token), token).ConfigureAwait(false);
+            return result.ExtractedText;
+        }
+        catch (Exception error) when (error is not OperationCanceledException and not OutOfMemoryException and not StackOverflowException and not InvalidDataException)
+        {
+            throw new InvalidDataException("文档无法解析，请检查格式或转为 UTF-8 文本。", error);
+        }
+    }
     public static async Task<AssistantImportedDocument> LoadAsync(string path, Guid? project, string cloudPolicy, CancellationToken token)
     {
         var full = Path.GetFullPath(path);

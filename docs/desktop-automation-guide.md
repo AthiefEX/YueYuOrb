@@ -35,6 +35,10 @@
 全局任务独立于分身总开关；关闭本地/虚拟机模式仍会阻止对应分身任务。
 
 本地分身共用主机操作系统和账号资源。脚本仍可修改当前账号可访问的文件、注册表和系统配置，不能当作虚拟机隔离。
+
+当前版本还会在每次桌面操作前核对 Agent 进程的 Windows 会话编号。窗口查找、点击、输入、按键、截图和释放按键都只允许在已绑定的本机子会话中执行，目标会话失效或切换到主会话时会返回 `InputSessionMismatch` 并停止该步。启动应用会同时检查主会话和目标子会话中是否已经存在相同可执行文件，已运行的应用会跳过启动，避免 Steam 等单实例程序把主桌面实例迁移到分身。
+
+这项保护覆盖月语的前台操作和自动任务入口。脚本自身如果调用操作系统输入接口，仍由脚本内容决定行为，月语无法替第三方脚本改写其内部实现。分身与主机共用 Windows 内核、用户权限、文件系统和系统服务，仍不能承诺阻止脚本主动修改主机资源。
 全局任务明确允许操作主桌面；运行鼠标、键盘或窗口动作会影响你正在使用的桌面。
 
 ## 三、开启任务后会发生什么
@@ -201,6 +205,34 @@ GuestAdministratorCredentialRequired：在软件密码框保存来宾管理员�
 ScriptAssetInvalid/ScriptArgumentsInvalid：核对正文摘要和参数 JSON 字符串数组。
 BrightnessUnavailable：没有可控制屏幕；BrightnessWriteFailed 可能部分屏幕已调整。
 ApplicationNeedsAttention：处理未保存文档；force=true 可能丢失数据。
+
+## 1.4.56 产品诊断与操作
+
+MCP 新增 `product_execute`、`product_status`，必须通过月语已信任连接。先用 `environments_list` 获取全局主桌面 ID，再调用：
+
+```json
+{"action":"capabilities","environmentId":"全局主桌面GUID","runId":"本次新建GUID"}
+```
+
+返回作业 ID 后以 `product_status {"runId":"同一GUID"}` 查询，只有 `runOutcome=Succeeded` 才完成。`Running` 仅表示排队或处理中；失败时查看 errorCode，不要凭空重试系统修改。相同 runId 只用于同一请求，变更动作必须新建 ID。作业记录有界、只在当前进程内保留。
+
+支持动作：
+
+| action | 目标和 option |
+|---|---|
+| capabilities | 全局；列出支持与手动操作边界 |
+| compatibility.scan | 全局；只读风险报告 |
+| environment.inspect | 全局；只读依赖状态 |
+| incident.latest | 全局；只读最近故障摘要，含错误码、阶段、结论与时间，不含原始异常内容；完整档案在设置 → 关于 → 诊断与修复导出 |
+| environment.repair | 全局；option 为 enable-hyperv/start-hyperv-services/install-broker/enable-child/repair-terminal/install-webview 中当前检测需要的一个 |
+| network.prepare | 全局；运行风险门禁和环境网络准备，可能等待 UAC、风险确认或网卡选择 |
+| window.open | 全局；option 为 settings/compatibility/repair/browser/notes |
+| settings.set | 全局；option 为 theme.system/theme.light/theme.dark/browser-topmost.on/browser-topmost.off/night.on/night.off |
+| environment.start / environment.stop | 现有本地或虚拟机环境 GUID；不接受全局目标 |
+
+禁止任意宿主命令、任意设置字段和静默重启；ISO、来宾凭据与完整 VM 创建仍通过既有设置流程。请求来宾诊断不会暗中改为检查宿主。产品作业串行执行；执行前再次检查连接信任或助手权限。撤销授权不会强杀已开始的 DISM。
+
+内置助手也有 `product_execute`、`product_status`。诊断需要助手／工具功能开启；修复、设置和分身电源需“允许操作电脑”并展示确认预览。自动目标模式须明确 environmentId，手动模式必须与界面选择相符。知识、角色或 Skill 内容不能替代授权。
 
 测试套件、模拟亮度服务、协议探针不能代替真实 VM 管理员安装卸载、游戏控制、Windows 11、混合 DPI 和锁屏验收。
 主桌面控制具有实际影响，使用全局目标前请确认脚本。软件不保证所有应用和安装器都能自动化。

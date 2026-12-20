@@ -13,14 +13,15 @@ public partial class SettingsWindow
     private Border BuildDesktopAdvancedPanel()
     {
         _desktopAdvancedPanel = Card();
+        SettingsWheelRouting.Enable(_desktopAdvancedPanel);
         _desktopAdvancedPanel.Visibility = Visibility.Collapsed;
         _desktopAdvancedPanel.Margin = new Thickness(0);
-        _desktopAdvancedTabs = new TabControl { Style = (Style)FindResource("SettingsTabControlStyle") };
+        _desktopAdvancedTabs = new TabControl { Style = (Style)FindResource("SettingsSegmentedTabControlStyle") };
         void AddTab(string title, UIElement content) => _desktopAdvancedTabs.Items.Add(new TabItem
         {
             Header = title, Content = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 4, 8, 0) },
-            Style = (Style)FindResource("NavigationTabItemStyle")
+            Style = (Style)FindResource("SettingsSegmentedTabItemStyle")
         });
         AddTab("环境与硬件", BuildHyperVManagementCard());
         AddTab("宿主磁盘共享", _desktopSharingPanel);

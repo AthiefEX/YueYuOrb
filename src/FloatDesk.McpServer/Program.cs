@@ -14,6 +14,8 @@ internal static class Program
     private static Guid? _connectionId;
     private static string _clientName="外部 MCP 客户端";
     private static readonly string[] StepCallFields=["environmentId","runId","step"];
+    private static readonly string[] ProductCallFields=["action","environmentId","runId"];
+    private static readonly string[] ProductActionNames=["capabilities","compatibility.scan","environment.inspect","incident.latest","environment.repair","window.open","environment.start","environment.stop","network.prepare","settings.set"];
 
     private static async Task Main(string[] args)
     {
@@ -84,7 +86,7 @@ internal static class Program
                 "tasks_create_draft" or "tasks_update" => "automation.save",
                 "tasks_submit" or "tasks_run" => "automation.run",
                 "tasks_status" => "automation.status", "tasks_cancel"=>"automation.cancel",
-                "desktop_step"=>"automation.step", _=>null
+                "desktop_step"=>"automation.step", "product_execute"=>"automation.product", "product_status"=>"automation.product-status", _=>null
             };
             if(operation is null) return Error(id,-32602,"Unknown tool");
             if(_connectionId is null)await RegisterConnectionAsync().ConfigureAwait(false);
@@ -99,6 +101,9 @@ internal static class Program
                 task?.Id??GuidArgument(arguments,"taskId"),GuidArgument(arguments,"runId"))
             {
                 TaskDefinition=task,Step=step,
+                ProductOperation = operation == "automation.product" ? new ProductOperationRequest(
+                    arguments.GetProperty("action").GetString() ?? "", GuidArgument(arguments,"environmentId") ?? Guid.Empty,
+                    arguments.TryGetProperty("option", out var option) ? option.GetString() : null) : null,
                 ClientConnectionId=_connectionId,
                 ExpectedRevision=arguments.TryGetProperty("expectedRevision",out var revision)?revision.GetInt32():null
             };
@@ -155,6 +160,9 @@ internal static class Program
     }
     private static object[] Tools() =>
     [
+        Tool("product_execute", "Execute a structured YueYu product operation. First request capabilities. Diagnostics/network/repairs/windows require explicit Global host target; environment start/stop require a saved environment ID. Returns a job ID; poll product_status. Keeps Windows UAC/reboot/certificate confirmations. No arbitrary shell.", new
+        { type="object", required=ProductCallFields, properties=new{action=new{type="string",@enum=ProductActionNames}, environmentId=Uuid(),runId=Uuid(),option=new{type="string"}},additionalProperties=false }),
+        Tool("product_status", "Read actual status and result of a product job.", IdSchema("runId")),
         Tool("environments_list","List actual local and Hyper-V environments and MCP control grants.",ObjectSchema()),
         Tool("tasks_schema","Read the unified task/rules/embedded-script format.",ObjectSchema()),
         Tool("tasks_list","List the same task library shown in YueYu settings.",ObjectSchema()),

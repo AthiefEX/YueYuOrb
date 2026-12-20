@@ -26,12 +26,15 @@ public partial class OrbWindow
         UsageRings.ToolTipOpening += OnResourceTipOpening;
     }
 
-    private void ApplyResourceUsage(ResourceUsageSettings options)
+    private void ApplyResourceUsage(ResourceUsageSettings options, bool endfield)
     {
         var changed = _resourceOptions != options;
         _resourceOptions = options;
+        UsageLiquid.IsEndfield = UsageRings.IsEndfield = endfield;
+        EndfieldBasin.Visibility = options.LiquidEnabled ? Visibility.Collapsed : Visibility.Visible;
+        EndfieldDecorativeGauge.Visibility = options.RingsEnabled ? Visibility.Collapsed : Visibility.Visible;
         UsageLiquid.Configure(options, _sizeDip);
-        var ringExtent = ResourceUsageSurface.RingExtent(_sizeDip, options.RingThicknessPercent);
+        var ringExtent = ResourceUsageSurface.RingExtent(_sizeDip, options.RingThicknessPercent, endfield);
         UsageRings.Width = UsageRings.Height = _sizeDip + 2 * ringExtent;
         Canvas.SetLeft(UsageRings, -ringExtent);
         Canvas.SetTop(UsageRings, -ringExtent);
@@ -60,6 +63,7 @@ public partial class OrbWindow
             StopResourceSampling(); _resourceSnapshot = ResourceUsageSnapshot.Empty;
             UsageLiquid.SetSample(_resourceSnapshot); UsageRings.SetSample(_resourceSnapshot);
         }
+        UpdateEndfieldTelemetry();
         RefreshResourceSampling();
     }
 
@@ -89,6 +93,7 @@ public partial class OrbWindow
                         if (_resourceCancellation != cancellation || cancellation.IsCancellationRequested) return;
                         _resourceSnapshot = snapshot;
                         UsageLiquid.SetSample(snapshot); UsageRings.SetSample(snapshot);
+                        UpdateEndfieldTelemetry();
                         RefreshResourceDetails();
                         if (_edgeCollapsed || OrbRoot.IsMouseCaptured || _panelOpenState?.Invoke() == true) CloseResourceDetails();
                     }, DispatcherPriority.Background, cancellation.Token);
@@ -116,6 +121,22 @@ public partial class OrbWindow
             OrbRoot.IsMouseCaptured || _panelOpenState?.Invoke() == true)) e.Handled = true;
     }
     private void CloseResourceDetails() { _orbResourceTip.IsOpen = false; _ringResourceTip.IsOpen = false; }
+
+    private void UpdateEndfieldTelemetry()
+    {
+        if (EndfieldReadout.Visibility != Visibility.Visible) return;
+        EndfieldTelemetry.Text = _resourceSnapshot.MemoryPercent is { } memory && double.IsFinite(memory)
+            ? $"MEM {memory:F0}%"
+            : "CORE";
+        var liquid = _resourceOptions.LiquidEnabled
+            ? _resourceSnapshot.Get(_resourceOptions.LiquidMetric, _resourceOptions.GpuDeviceId)
+            : null;
+        // Keep the readout in the lower half and inside the circle when the level reaches either end.
+        var top = liquid is { } level && double.IsFinite(level)
+            ? Math.Clamp(ResourceUsageGeometry.LiquidLevel(level) * 100 + 2, 57.5, 73)
+            : 57.5;
+        Canvas.SetTop(EndfieldTelemetry, top);
+    }
 
     private void RefreshResourceDetails()
     {

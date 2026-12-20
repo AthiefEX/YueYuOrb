@@ -16,7 +16,7 @@ public sealed class QuickPanelWindowLayoutTests
     [Theory(Timeout = 10_000)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task CrystalModeSuppressesAnchorGlowAcrossOpenCloseAndModeChanges(bool atRightEdge)
+    public async Task WheelNeverDrawsAHaloAroundTheOrb(bool crystal)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -25,35 +25,43 @@ public sealed class QuickPanelWindowLayoutTests
             try
             {
                 var defaults = (AppSettings.CreateDefault() with { Brightness = new(ShowBrightnessInWheel: false, ShowNightModeInWheel: false) });
-                var crystal = defaults with
-                {
-                    Orb = defaults.Orb with { DisplayMode = OrbDisplayMode.Crystal, SizeDip = 128 }
-                };
-                panel.Apply(crystal, false, "");
-                var glow = Assert.IsType<Grid>(panel.FindName("AnchorGlowSurface"));
-                Assert.Equal(Visibility.Collapsed, glow.Visibility);
-                var work = DisplayTopology.GetMonitors().First(m => m.IsPrimary).WorkArea;
-                var bounds = new PixelRect(atRightEdge ? work.Right - 128 : work.Left,
-                    work.Top + 250, 128, 128);
+                var settings = crystal
+                    ? defaults with { Orb = defaults.Orb with { DisplayMode = OrbDisplayMode.Crystal, SizeDip = 128 } }
+                    : defaults;
+                panel.Apply(settings, false, "");
+                var anchorSurface = Assert.IsType<Grid>(panel.FindName("AnchorGlowSurface"));
+                Assert.Empty(anchorSurface.Children);
+                Assert.False(anchorSurface.IsHitTestVisible);
+                Assert.Null(panel.FindName("AnchorHalo"));
+                Assert.Null(panel.FindName("AnchorOrbitOuter"));
 
+                var work = DisplayTopology.GetMonitors().First(m => m.IsPrimary).WorkArea;
+                var bounds = new PixelRect(
+                    work.Left + 40,
+                    work.Top + 250,
+                    crystal ? 128 : 56,
+                    crystal ? 128 : 56);
+
+                // A running instance of the app (or any other window) would otherwise close the
+                // panel mid-test simply by taking activation.
+                SuspendPanelAutoHide(panel);
                 panel.ShowNear(panel, bounds);
-                Assert.Equal(Visibility.Collapsed, glow.Visibility);
                 PumpDispatcherFor(TimeSpan.FromMilliseconds(500));
                 Assert.True(panel.IsPanelOpen);
-                Assert.Equal(Visibility.Collapsed, glow.Visibility);
+                Assert.Empty(anchorSurface.Children);
 
                 panel.HideAnimated();
                 PumpDispatcherUntil(() => !panel.IsPanelOpen);
-                Assert.False(panel.IsPanelOpen);
+                // A running instance of the app (or any other window) would otherwise close the
+                // panel mid-test simply by taking activation.
+                SuspendPanelAutoHide(panel);
                 panel.ShowNear(panel, bounds);
-                panel.GetType().GetMethod("ResetMotionVisuals",
-                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(panel, null);
-                Assert.Equal(Visibility.Collapsed, glow.Visibility);
+                Assert.Empty(anchorSurface.Children);
 
                 panel.Apply(defaults, false, "");
-                Assert.Equal(Visibility.Visible, glow.Visibility);
-                panel.Apply(crystal, false, "");
-                Assert.Equal(Visibility.Collapsed, glow.Visibility);
+                Assert.Empty(anchorSurface.Children);
+                panel.Apply(settings, false, "");
+                Assert.Empty(anchorSurface.Children);
                 Assert.Equal(Visibility.Visible, Assert.IsType<ScrollViewer>(panel.FindName("WheelScroller")).Visibility);
             }
             catch (Exception e) { failure = e; }
@@ -61,7 +69,50 @@ public sealed class QuickPanelWindowLayoutTests
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(8)), "STA crystal wheel test timed out.");
+        Assert.True(thread.Join(TimeSpan.FromSeconds(8)), "STA halo test timed out.");
+        await Task.CompletedTask;
+        if (failure is not null) throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task WheelSupportsSwitchingRowStylesAndIconStylesAndDistinguishesAssistantIcon()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var panel = new QuickPanelWindow();
+            try
+            {
+                var defaults = AppSettings.CreateDefault();
+                var aiButton = Assert.IsType<Button>(panel.FindName("AiButton"));
+                var assistantButton = Assert.IsType<Button>(panel.FindName("AssistantButton"));
+                var aiDisc = Assert.Single(Assert.IsType<Grid>(aiButton.Content).Children.OfType<WheelIconDisc>());
+                var assistantDisc = Assert.Single(Assert.IsType<Grid>(assistantButton.Content).Children.OfType<WheelIconDisc>());
+                Assert.NotEqual(aiDisc.Glyph, assistantDisc.Glyph);
+
+                foreach (var rowStyle in Enum.GetValues<WheelRowStyle>())
+                foreach (var iconStyle in Enum.GetValues<WheelIconStyle>())
+                {
+                    panel.Apply(defaults with
+                    {
+                        Wheel = defaults.Wheel with { RowStyle = rowStyle, IconStyle = iconStyle }
+                    }, false, "");
+
+                    var expectedAlign = rowStyle == WheelRowStyle.UnifiedPill
+                        ? HorizontalAlignment.Left
+                        : HorizontalAlignment.Stretch;
+                    Assert.Equal(expectedAlign, aiButton.HorizontalContentAlignment);
+                    Assert.Equal(42d, aiDisc.Diameter);
+                    Assert.Same(panel.FindResource("MenuVioletBrush"), aiDisc.BaseBrush);
+                    Assert.Same(panel.FindResource("MenuCyanIndigoBrush"), assistantDisc.BaseBrush);
+                }
+            }
+            catch (Exception e) { failure = e; }
+            finally { panel.Close(); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(8)), "STA wheel styles test timed out.");
         await Task.CompletedTask;
         if (failure is not null) throw new Xunit.Sdk.XunitException(failure.ToString());
     }
@@ -80,12 +131,6 @@ public sealed class QuickPanelWindowLayoutTests
         "TranslateSubtitlesButton",
         "ExtractRegionTextButton"
     ];
-    private static readonly string[] OrbitNames =
-    [
-        "AnchorOrbitOuter",
-        "AnchorOrbitInner"
-    ];
-
     [Fact(Timeout = 10_000)]
     public async Task ActionsUseUniformGeometryWithoutSelectionBorder()
     {
@@ -274,10 +319,10 @@ public sealed class QuickPanelWindowLayoutTests
                     wheelCanvas.Children.OfType<Button>(),
                     button => button.Tag is LauncherItem item &&
                               item.Id == wheelApp.Id);
-                var wheelIcon = Assert.Single(
-                    Assert.IsType<Grid>(wheelButton.Content)
-                        .Children
-                        .OfType<LauncherIconView>());
+                var wheelContent = Assert.IsType<Grid>(wheelButton.Content);
+                var wheelDisc = Assert.Single(wheelContent.Children.OfType<WheelIconDisc>());
+                Assert.Equal(42d, wheelDisc.Diameter);
+                var wheelIcon = Assert.IsType<LauncherIconView>(wheelDisc.IconContent);
 
                 var launcherPanel = Assert.IsType<StackPanel>(
                     window.FindName("LauncherPanel"));
@@ -384,7 +429,20 @@ public sealed class QuickPanelWindowLayoutTests
                     {
                         Launchers = launchers
                             .Where(item => item.ShowInWheel)
-                            .ToArray()
+                            .ToArray(),
+                        ShowLauncherDock = true
+                    },
+                    manualLockEnabled: false,
+                    inputStatus: "等待前台应用");
+                Assert.Equal(Visibility.Visible, dock.Visibility);
+
+                window.Apply(
+                    (AppSettings.CreateDefault() with { Brightness = new(ShowBrightnessInWheel: false, ShowNightModeInWheel: false) }) with
+                    {
+                        Launchers = launchers
+                            .Where(item => item.ShowInWheel)
+                            .ToArray(),
+                        ShowLauncherDock = false
                     },
                     manualLockEnabled: false,
                     inputStatus: "等待前台应用");
@@ -426,13 +484,11 @@ public sealed class QuickPanelWindowLayoutTests
                 var action = Assert.IsType<Button>(
                     window.FindName("RegionCaptureButton"));
                 var content = Assert.IsType<Grid>(action.Content);
-                var borders = content.Children.OfType<Border>().ToArray();
-                Assert.Equal(2, borders.Length);
-                Assert.All(
-                    borders,
-                    border => Assert.Equal(
-                        new Thickness(0),
-                        border.BorderThickness));
+                // The row is now a sphere plus a glass capsule, so no flat bordered panel should be
+                // painted straight into the wheel layout: those panels were what read as guide lines.
+                Assert.Empty(content.Children.OfType<Border>());
+                Assert.Single(content.Children.OfType<WheelIconDisc>());
+                Assert.Single(content.Children.OfType<WheelLabelPill>());
             }
             catch (Exception exception)
             {
@@ -453,7 +509,7 @@ public sealed class QuickPanelWindowLayoutTests
     [Theory(Timeout = 10_000)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FanBackdropContainsWheelAndLeavesDockOutside(
+    public async Task DrawerClipsRowsToItsViewportAndKeepsTheDockOutside(
         bool opensLeft)
     {
         Exception? failure = null;
@@ -468,7 +524,7 @@ public sealed class QuickPanelWindowLayoutTests
                         Guid.NewGuid(),
                         "轮盘应用",
                         LauncherKind.Exe,
-                        @"C:\Apps\wheel.exe",
+                        @"C://Apps//wheel.exe",
                         [],
                         null,
                         0,
@@ -477,7 +533,7 @@ public sealed class QuickPanelWindowLayoutTests
                         Guid.NewGuid(),
                         "底栏应用",
                         LauncherKind.Exe,
-                        @"C:\Apps\dock.exe",
+                        @"C://Apps//dock.exe",
                         [],
                         null,
                         1)
@@ -494,25 +550,28 @@ public sealed class QuickPanelWindowLayoutTests
                     new Point(opensLeft ? 623 : 37, 280),
                     opensLeft);
 
-                var fan = Assert.IsType<System.Windows.Shapes.Path>(
-                    window.FindName("FanWash"));
                 var scroller = Assert.IsType<ScrollViewer>(
                     window.FindName("WheelScroller"));
-                var geometry = Assert.IsAssignableFrom<Geometry>(fan.Data);
-                Assert.Null(fan.Stroke);
-                Assert.NotNull(scroller.Clip);
-                Assert.IsType<LinearGradientBrush>(
-                    scroller.OpacityMask);
+                // One rounded rectangle replaces the hand-built fan outline: it keeps the same
+                // silhouette at this size and costs the render thread nothing to hold.
+                var clip = Assert.IsType<RectangleGeometry>(scroller.Clip);
+                Assert.Equal(0, clip.Rect.X);
+                Assert.Equal(0, clip.Rect.Y);
+                Assert.Equal(scroller.Width, clip.Rect.Width);
+                Assert.Equal(scroller.Height, clip.Rect.Height);
+                Assert.True(clip.RadiusX >= 12);
+                // A viewport-wide opacity mask used to fade the drawer's top and bottom. It forced
+                // an intermediate surface that had to be rebuilt on every scroll frame, so the fade
+                // now lives on the rows themselves.
+                Assert.Null(scroller.OpacityMask);
+                var firstRow = Assert.IsType<Button>(
+                    window.FindName("RegionCaptureButton"));
                 Assert.True(
-                    geometry.Bounds.Height <= 480,
-                    "The fan must hug the wheel instead of covering " +
-                    "the complete 560-pixel panel.");
-                var taperedCorner = new Point(
-                    opensLeft ? geometry.Bounds.Left + 20 : geometry.Bounds.Right - 20,
-                    geometry.Bounds.Top + 8);
-                Assert.False(
-                    geometry.FillContains(taperedCorner),
-                    "The outer edge must taper toward the anchor like a fan.");
+                    firstRow.Opacity is > 0 and < 1,
+                    $"An overflowing drawer must fade its edge row, but it is at {firstRow.Opacity}.");
+                Assert.Equal(1d, Assert.IsType<Button>(
+                    window.FindName("AiButton")).Opacity, 2);
+
                 string[] surfaces =
                 [
                     "RegionCaptureButton",
@@ -526,30 +585,27 @@ public sealed class QuickPanelWindowLayoutTests
                     "TranslateRegionButton",
                     "TranslateSubtitlesButton"
                 ];
+                var viewport = new Rect(
+                    Canvas.GetLeft(scroller),
+                    Canvas.GetTop(scroller),
+                    scroller.Width,
+                    scroller.Height);
                 foreach (var name in surfaces.Where(name =>
-                             IsFullyInsideWheelViewport(
-                                 window,
-                                 name)))
+                             IsFullyInsideWheelViewport(window, name)))
                 {
                     var element = Assert.IsAssignableFrom<FrameworkElement>(
                         window.FindName(name));
                     var bounds = WheelSurfaceBounds(window, element, inset: 4);
                     Assert.True(
-                        geometry.FillContains(bounds.TopLeft) &&
-                        geometry.FillContains(bounds.TopRight) &&
-                        geometry.FillContains(bounds.BottomLeft) &&
-                        geometry.FillContains(bounds.BottomRight),
-                        $"{name} must be inside the continuous glass backdrop.");
+                        viewport.Contains(bounds),
+                        $"{name} must stay inside the drawer viewport.");
                 }
 
                 var dock = Assert.IsType<Border>(
                     window.FindName("LauncherDock"));
-                var dockCenter = SurfaceBounds(dock, inset: 4);
+                var dockBounds = SurfaceBounds(dock, inset: 4);
                 Assert.False(
-                    geometry.FillContains(
-                        new Point(
-                            dockCenter.Left + (dockCenter.Width / 2),
-                            dockCenter.Top + (dockCenter.Height / 2))),
+                    viewport.IntersectsWith(dockBounds),
                     "The separate quick-app dock must keep its own surface.");
             }
             catch (Exception exception)
@@ -571,7 +627,7 @@ public sealed class QuickPanelWindowLayoutTests
     [Theory(Timeout = 10_000)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task EmptyWheelFanCollapsesToActionArc(bool opensLeft)
+    public async Task WheelWithoutAppsKeepsItsActionRowsOnTheStandardCadence(bool opensLeft)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -588,32 +644,36 @@ public sealed class QuickPanelWindowLayoutTests
                     new Point(opensLeft ? 623 : 37, 280),
                     opensLeft);
 
-                var fan = Assert.IsType<System.Windows.Shapes.Path>(
-                    window.FindName("FanWash"));
-                var geometry = Assert.IsAssignableFrom<Geometry>(fan.Data);
+                var wheelCanvas = Assert.IsType<Canvas>(
+                    window.FindName("WheelCanvas"));
+                var scroller = Assert.IsType<ScrollViewer>(
+                    window.FindName("WheelScroller"));
+                // With no application rows the drawer falls back to the built-in actions alone: the
+                // canvas must still wrap them at the standard 55px cadence, never squeeze the rows
+                // into a shorter drawer.
                 Assert.True(
-                    geometry.Bounds.Width < 400,
-                    "An empty wheel should not keep the full-width " +
-                    "application drawer surface.");
-                Assert.True(
-                    geometry.Bounds.Height < 450,
-                    "An empty wheel should only cover its action arc.");
+                    wheelCanvas.Height >= scroller.Height,
+                    "The drawer must not shrink below its viewport.");
 
-                foreach (var name in FixedActionNames.Where(name =>
-                             IsFullyInsideWheelViewport(
-                                 window,
-                                 name)))
+                var rows = wheelCanvas.Children
+                    .OfType<Button>()
+                    .Where(button => button.Visibility == Visibility.Visible)
+                    .OrderBy(Canvas.GetTop)
+                    .ToArray();
+                Assert.True(
+                    rows.Length >= FixedActionNames.Length,
+                    "Every built-in action should be laid out on the wheel.");
+                for (var index = 1; index < rows.Length; index++)
                 {
-                    var button = Assert.IsAssignableFrom<FrameworkElement>(
-                        window.FindName(name));
-                    var bounds = WheelSurfaceBounds(window, button, inset: 4);
-                    Assert.True(
-                        geometry.FillContains(bounds.TopLeft) &&
-                        geometry.FillContains(bounds.TopRight) &&
-                        geometry.FillContains(bounds.BottomLeft) &&
-                        geometry.FillContains(bounds.BottomRight),
-                        $"{name} must remain inside the compact fan.");
+                    Assert.Equal(
+                        55,
+                        Canvas.GetTop(rows[index]) - Canvas.GetTop(rows[index - 1]),
+                        1);
                 }
+                var last = rows[^1];
+                Assert.True(
+                    Canvas.GetTop(last) + last.Height <= wheelCanvas.Height + 0.1,
+                    "The drawer must be tall enough for its last row.");
             }
             catch (Exception exception)
             {
@@ -634,8 +694,7 @@ public sealed class QuickPanelWindowLayoutTests
     [Theory(Timeout = 10_000)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task WheelUsesRadialBeamsOrbitsAndCurvedActions(
-        bool opensLeft)
+    public async Task WheelRowsFollowACurvedArcWithoutBeamsOrRings(bool opensLeft)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -652,33 +711,23 @@ public sealed class QuickPanelWindowLayoutTests
                     new Point(opensLeft ? 623 : 37, 280),
                     opensLeft);
 
-                var beams = Assert.IsType<Canvas>(window.FindName("ActionBeamsLayer"));
-                Assert.NotEmpty(beams.Children);
-                Assert.All(beams.Children.OfType<System.Windows.Shapes.Polygon>(), beam =>
-                {
-                    Assert.Null(beam.Stroke);
-                    Assert.Equal(3, beam.Points.Count);
-                });
-
-                var halo = Assert.IsType<System.Windows.Shapes.Ellipse>(
-                    window.FindName("AnchorHalo"));
-                Assert.True(halo.Width >= 180);
-                foreach (var name in OrbitNames)
-                {
-                    var orbit = Assert.IsType<
-                        System.Windows.Shapes.Ellipse>(
-                        window.FindName(name));
-                    Assert.Null(orbit.Stroke);
-                }
+                // The tether beams and the orbit rings were removed on purpose: the rows now read as
+                // a fan that grows out of the sphere, so any leftover beam would be a visual relic.
+                Assert.Null(window.FindName("ActionBeamsLayer"));
+                Assert.Null(window.FindName("AnchorHalo"));
+                Assert.Null(window.FindName("AnchorOrbitOuter"));
 
                 var top = Assert.IsType<Button>(
                     window.FindName("RegionCaptureButton"));
                 var middle = Assert.IsType<Button>(
                     window.FindName("AiButton"));
+                // The arc is a render transform, so the curve shows up on the arc slot rather than
+                // in the canvas position: a scroll must not push the drawer back through layout.
+                var rail = WheelMetrics.RowRail;
+                foreach (var row in new[] { top, middle })
+                    Assert.Equal(rail, Canvas.GetLeft(row), 1);
                 Assert.True(
-                    Math.Abs(
-                        Canvas.GetLeft(middle) -
-                        Canvas.GetLeft(top)) >= 40,
+                    Math.Abs(RowArcOffset(middle) - RowArcOffset(top)) >= 40,
                     "Actions must follow a visibly curved radial arc.");
             }
             catch (Exception exception)
@@ -698,7 +747,7 @@ public sealed class QuickPanelWindowLayoutTests
     }
 
     [Fact(Timeout = 10_000)]
-    public async Task OrbGlowSharesTheMainWindowCompositionSurface()
+    public async Task OrbAnchorSurfaceStaysOnTheMainWindowSurface()
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -718,17 +767,15 @@ public sealed class QuickPanelWindowLayoutTests
 
                 var surface = Assert.IsType<Grid>(
                     window.FindName("AnchorGlowSurface"));
-                var halo = Assert.IsType<System.Windows.Shapes.Ellipse>(
-                    window.FindName("AnchorHalo"));
                 var windowSurface = Assert.IsType<Canvas>(
                     window.FindName("WindowSurface"));
 
-                Assert.True(
-                    surface.IsAncestorOf(halo),
-                    "The halo must live inside the glow surface.");
+                // The surface keeps no artwork, but the window margin and the orb-centred
+                // placement are still measured from it, so it must stay in the visual tree.
+                Assert.Empty(surface.Children);
                 Assert.True(
                     windowSurface.IsAncestorOf(surface),
-                    "The glow must share the main window composition surface.");
+                    "The anchor must share the main window composition surface.");
                 Assert.Null(window.FindName("AnchorGlowPopup"));
                 Assert.Equal(236, surface.Width);
                 Assert.Equal(236, surface.Height);
@@ -756,7 +803,7 @@ public sealed class QuickPanelWindowLayoutTests
     }
 
     [Fact(Timeout = 10_000)]
-    public async Task OrbGlowStaysCenteredOnOrbAtScreenEdge()
+    public async Task OrbAnchorStaysCenteredOnOrbAtScreenEdge()
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -777,6 +824,9 @@ public sealed class QuickPanelWindowLayoutTests
                     (AppSettings.CreateDefault() with { Brightness = new(ShowBrightnessInWheel: false, ShowNightModeInWheel: false) }),
                     manualLockEnabled: false,
                     inputStatus: "等待前台应用");
+                // A running instance of the app (or any other window) would otherwise close the
+                // panel mid-test simply by taking activation.
+                SuspendPanelAutoHide(window);
                 window.ShowNear(window, orb);
                 PumpDispatcherFor(TimeSpan.FromMilliseconds(350));
 
@@ -813,7 +863,7 @@ public sealed class QuickPanelWindowLayoutTests
     }
 
     [Fact(Timeout = 10_000)]
-    public async Task WheelKeepsRadialBeamsWithoutVisibleFanBackdrop()
+    public async Task WheelDrawsNoTetherBeamsOrFanBackdrop()
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -830,14 +880,16 @@ public sealed class QuickPanelWindowLayoutTests
                     new Point(37, 280),
                     opensLeft: false);
 
-                var fan = Assert.IsType<System.Windows.Shapes.Path>(
-                    window.FindName("FanWash"));
-                var beams = Assert.IsType<Canvas>(window.FindName("ActionBeamsLayer"));
+                // The rows used to be tethered to the orb by translucent white beams, with a fan
+                // wash behind them. Both are gone: the capsule now stands on its own and the fan
+                // shape is carried by the rows themselves.
+                Assert.Null(window.FindName("FanWash"));
+                Assert.Null(window.FindName("ActionBeamsLayer"));
+                Assert.Null(window.FindName("WheelEntranceLayer"));
 
-                Assert.Equal(Visibility.Collapsed, fan.Visibility);
-                Assert.NotEqual(Visibility.Collapsed, beams.Visibility);
-                Assert.NotEmpty(beams.Children);
-                Assert.All(beams.Children.OfType<System.Windows.Shapes.Polygon>(), beam => Assert.NotNull(beam.Fill));
+                var scroller = Assert.IsType<ScrollViewer>(
+                    window.FindName("WheelScroller"));
+                Assert.IsType<RectangleGeometry>(scroller.Clip);
             }
             catch (Exception exception)
             {
@@ -971,6 +1023,12 @@ public sealed class QuickPanelWindowLayoutTests
                     scroller.ScrollableHeight);
                 Assert.True(expectedOffset > 20);
 
+                // Every offset the glide visits, so the test can prove the drawer travelled through
+                // the gap instead of jumping to the end. Sampling a single instant would depend on
+                // how long one dispatcher pump happens to take.
+                var offsets = new List<double>();
+                scroller.ScrollChanged += (_, _) => offsets.Add(scroller.VerticalOffset);
+
                 InvokeSmoothWheelScroll(window, delta: -120);
                 if (!SystemParameters.ClientAreaAnimation)
                 {
@@ -979,20 +1037,17 @@ public sealed class QuickPanelWindowLayoutTests
                 }
 
                 Assert.Equal(0, scroller.VerticalOffset, 1);
-                PumpDispatcherFor(TimeSpan.FromMilliseconds(75));
-                scroller.UpdateLayout();
-                Assert.True(
-                    scroller.VerticalOffset > 0 &&
-                    scroller.VerticalOffset < expectedOffset,
-                    $"Expected an intermediate offset between 0 and " +
-                    $"{expectedOffset}, but observed {scroller.VerticalOffset}.");
-
                 PumpDispatcherFor(TimeSpan.FromMilliseconds(350));
                 scroller.UpdateLayout();
                 Assert.Equal(
                     expectedOffset,
                     scroller.VerticalOffset,
                     1);
+                Assert.True(
+                    offsets.Any(offset => offset > 1 && offset < expectedOffset - 1),
+                    "Expected at least one intermediate offset between 0 and " +
+                    $"{expectedOffset}, but the glide visited " +
+                    $"[{string.Join(", ", offsets.Select(offset => offset.ToString("0.#")))}].");
             }
             catch (Exception exception)
             {
@@ -1207,11 +1262,13 @@ public sealed class QuickPanelWindowLayoutTests
                     var button = Assert.IsType<Button>(
                         window.FindName(name));
                     var content = Assert.IsType<Grid>(button.Content);
-                    var icon = Assert.IsType<Border>(
+                    // Every wheel row now paints through one sphere control, so the colour that used
+                    // to sit on a flat Border has to reach the disc's base brush instead.
+                    var icon = Assert.IsType<WheelIconDisc>(
                         content.Children[0]);
                     Assert.Same(
                         window.FindResource(brushKey),
-                        icon.Background);
+                        icon.BaseBrush);
                 }
             }
             catch (Exception exception)
@@ -1244,11 +1301,16 @@ public sealed class QuickPanelWindowLayoutTests
 
                 var scroller = Assert.IsType<ScrollViewer>(
                     window.FindName("WheelScroller"));
-                var fan = Assert.IsType<System.Windows.Shapes.Path>(
-                    window.FindName("FanWash"));
-                var geometry = Assert.IsAssignableFrom<Geometry>(fan.Data);
                 Assert.Equal(Visibility.Collapsed, scroller.Visibility);
-                Assert.True(geometry.Bounds.IsEmpty);
+                // An empty wheel has nothing to open: no row is visible, and the opening motion has
+                // nothing to animate.
+                Assert.Empty(
+                    Assert.IsType<Canvas>(window.FindName("WheelCanvas"))
+                        .Children
+                        .OfType<Button>()
+                        .Where(button => button.Visibility == Visibility.Visible));
+                InvokePlayEntranceAnimation(window);
+                Assert.Equal(Visibility.Collapsed, scroller.Visibility);
             }
             catch (Exception exception)
             {
@@ -1287,12 +1349,13 @@ public sealed class QuickPanelWindowLayoutTests
                 var transforms = Assert.IsType<TransformGroup>(
                     button.RenderTransform);
 
-                Assert.Contains(
-                    transforms.Children,
-                    transform => transform is TranslateTransform);
-                Assert.Contains(
-                    transforms.Children,
-                    transform => transform is ScaleTransform);
+                // Three slots, in order: the fold tilt, the opening offset and the arc that bends
+                // the fan. The arc is separate so a scroll never has to compete with the opening
+                // animation for the same property.
+                Assert.Equal(3, transforms.Children.Count);
+                Assert.IsType<RotateTransform>(transforms.Children[0]);
+                Assert.IsType<TranslateTransform>(transforms.Children[1]);
+                Assert.IsType<TranslateTransform>(transforms.Children[2]);
                 Assert.Equal(
                     new Point(0.5, 0.5),
                     button.RenderTransformOrigin);
@@ -1316,7 +1379,7 @@ public sealed class QuickPanelWindowLayoutTests
     [Theory(Timeout = 10_000)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task OpeningWheelUsesBottomHingedFanMotion(bool opensLeft)
+    public async Task OpeningWheelFansOutFromTheOrb(bool opensLeft)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -1328,36 +1391,56 @@ public sealed class QuickPanelWindowLayoutTests
                     (AppSettings.CreateDefault() with { Brightness = new(ShowBrightnessInWheel: false, ShowNightModeInWheel: false) }),
                     manualLockEnabled: false,
                     inputStatus: "等待前台应用");
-                InvokeArrangeMenu(
-                    window,
-                    new Point(opensLeft ? 623 : 37, 280),
-                    opensLeft);
+                var anchor = new Point(opensLeft ? 623 : 37, 280);
+                InvokeArrangeMenu(window, anchor, opensLeft);
                 InvokePlayEntranceAnimation(window);
                 InvokeStartEntranceWheelMotion(window);
 
-                var scroller = Assert.IsType<ScrollViewer>(
-                    window.FindName("WheelScroller"));
                 var fanLayer = Assert.IsType<Canvas>(
                     window.FindName("WheelFanLayer"));
-                var beams = Assert.IsType<Canvas>(window.FindName("ActionBeamsLayer"));
+                var scroller = Assert.IsType<ScrollViewer>(
+                    window.FindName("WheelScroller"));
                 Assert.True(fanLayer.IsAncestorOf(scroller));
-                Assert.True(
-                    fanLayer.IsAncestorOf(beams),
-                    "Pointer beams must follow the same fan transform.");
-                Assert.True(fanLayer.RenderTransform.Value.IsIdentity,
-                    "The shared layer must not rotate labels independently of beams.");
-                var entrance = Assert.IsType<Canvas>(window.FindName("WheelEntranceLayer"));
-                var moving = entrance.Children.OfType<Button>().ToArray();
-                Assert.NotEmpty(moving);
-                var startY = Canvas.GetTop(moving[0]);
-                Assert.All(moving, button =>
+
+                // The whole fan is measured from the sphere, so the opening scale pivots on the orb
+                // instead of the drawer's bottom edge.
+                Assert.Equal(
+                    anchor.X / 660,
+                    fanLayer.RenderTransformOrigin.X,
+                    3);
+                Assert.Equal(
+                    anchor.Y / 560,
+                    fanLayer.RenderTransformOrigin.Y,
+                    3);
+
+                // Rows travel from the orb outward on render transforms: nothing is re-positioned on
+                // the canvas, so opening the wheel cannot invalidate a layout pass per frame.
+                var viewportTop = Canvas.GetTop(scroller);
+                var viewportBottom = viewportTop + scroller.Height;
+                var rows = WheelRowButtons(window)
+                    .Where(button =>
+                    {
+                        var bounds = WheelSurfaceBounds(window, button, inset: 0);
+                        return bounds.Bottom >= viewportTop + 8 &&
+                               bounds.Top <= viewportBottom - 8;
+                    })
+                    .ToArray();
+                Assert.NotEmpty(rows);
+                foreach (var row in rows)
                 {
-                    Assert.Equal(startY, Canvas.GetTop(button), 5);
-                    Assert.True(button.RenderTransform.Value.IsIdentity);
-                    Assert.Equal(0, button.Opacity);
-                });
-                Assert.Equal(moving.Length,
-                    entrance.Children.OfType<System.Windows.Shapes.Polygon>().Count());
+                    var translate = RowFoldTransform(row);
+                    Assert.Equal(0, row.Opacity);
+                    var toOrb = new Vector(
+                        anchor.X - (Canvas.GetLeft(scroller) + Canvas.GetLeft(row) + (row.Width / 2)),
+                        anchor.Y - (Canvas.GetTop(scroller) + Canvas.GetTop(row) + (row.Height / 2)));
+                    var offset = new Vector(translate.X, translate.Y);
+                    Assert.True(
+                        offset.Length > 0,
+                        $"Every row in the visible band must start pulled toward the orb ({row.Name}: {offset}).");
+                    Assert.True(
+                        Vector.Multiply(offset, toOrb) > 0,
+                        "The starting offset must point at the sphere, not away from it.");
+                }
                 window.PrepareForScreenCapture();
             }
             catch (Exception exception)
@@ -1403,11 +1486,8 @@ public sealed class QuickPanelWindowLayoutTests
                     window.FindName("WheelScroller"));
                 var fanLayer = Assert.IsType<Canvas>(
                     window.FindName("WheelFanLayer"));
-                var glowSurface = Assert.IsType<Grid>(
-                    window.FindName("AnchorGlowSurface"));
                 var rendered = false;
                 double menuOpacity = -1;
-                double glowOpacity = -1;
                 double scrollerOpacity = -1;
                 double fanOpacity = -1;
                 EventHandler? onRendering = null;
@@ -1417,7 +1497,6 @@ public sealed class QuickPanelWindowLayoutTests
                         return;
                     rendered = true;
                     menuOpacity = menuRoot.Opacity;
-                    glowOpacity = glowSurface.Opacity;
                     scrollerOpacity = scroller.Opacity;
                     fanOpacity = fanLayer.Opacity;
                     CompositionTarget.Rendering -= onRendering;
@@ -1429,14 +1508,20 @@ public sealed class QuickPanelWindowLayoutTests
 
                 Assert.True(rendered, "The first composition frame was not observed.");
                 Assert.InRange(menuOpacity, 0, 0.01);
-                Assert.InRange(glowOpacity, 0, 0.01);
-                Assert.InRange(scrollerOpacity, 0, 0.01);
                 Assert.InRange(fanOpacity, 0, 0.01);
+                // The drawer used to fade on its own on top of the menu fade. One alpha pass is
+                // enough, so the drawer now stays at full opacity inside the fading menu.
+                Assert.Equal(1, scrollerOpacity);
 
-                PumpDispatcherUntil(() => glowSurface.Opacity > 0.01);
+                PumpDispatcherFor(TimeSpan.FromMilliseconds(320));
                 Assert.True(
-                    glowSurface.Opacity > 0.01,
-                    "The glow must start only after the first composition frame.");
+                    fanLayer.Opacity > 0.01,
+                    "The fan must start only after the first composition frame.");
+                Assert.All(
+                    Assert.IsType<Canvas>(window.FindName("WheelCanvas"))
+                        .Children
+                        .OfType<Button>(),
+                    row => Assert.True(row.Opacity >= 0));
             }
             catch (Exception exception)
             {
@@ -1481,6 +1566,9 @@ public sealed class QuickPanelWindowLayoutTests
                     56,
                     56);
 
+                // A running instance of the app (or any other window) would otherwise close the
+                // panel mid-test simply by taking activation.
+                SuspendPanelAutoHide(window);
                 window.ShowNear(window, orb);
                 PumpDispatcherFor(TimeSpan.FromMilliseconds(500));
                 Assert.True(window.IsVisible);
@@ -1509,6 +1597,9 @@ public sealed class QuickPanelWindowLayoutTests
                     0,
                     0.001);
 
+                // A running instance of the app (or any other window) would otherwise close the
+                // panel mid-test simply by taking activation.
+                SuspendPanelAutoHide(window);
                 window.ShowNear(window, orb);
                 PumpDispatcherFor(TimeSpan.FromMilliseconds(500));
                 Assert.True(window.IsVisible);
@@ -1557,6 +1648,9 @@ public sealed class QuickPanelWindowLayoutTests
                 var workArea = DisplayTopology.GetMonitors()
                     .First(monitor => monitor.IsPrimary)
                     .WorkArea;
+                // A running instance of the app (or any other window) would otherwise close the
+                // panel mid-test simply by taking activation.
+                SuspendPanelAutoHide(window);
                 window.ShowNear(
                     window,
                     new PixelRect(
@@ -1625,6 +1719,9 @@ public sealed class QuickPanelWindowLayoutTests
                     56,
                     56);
 
+                // A running instance of the app (or any other window) would otherwise close the
+                // panel mid-test simply by taking activation.
+                SuspendPanelAutoHide(window);
                 window.ShowNear(window, orb);
                 PumpDispatcherFor(TimeSpan.FromMilliseconds(500));
                 Assert.True(window.IsPanelOpen);
@@ -1691,6 +1788,9 @@ public sealed class QuickPanelWindowLayoutTests
                     56,
                     56);
 
+                // A running instance of the app (or any other window) would otherwise close the
+                // panel mid-test simply by taking activation.
+                SuspendPanelAutoHide(window);
                 window.ShowNear(window, orb);
                 PumpDispatcherFor(TimeSpan.FromMilliseconds(500));
                 Assert.True(window.IsPanelOpen);
@@ -1745,6 +1845,9 @@ public sealed class QuickPanelWindowLayoutTests
                 var workArea = DisplayTopology.GetMonitors()
                     .First(monitor => monitor.IsPrimary)
                     .WorkArea;
+                // A running instance of the app (or any other window) would otherwise close the
+                // panel mid-test simply by taking activation.
+                SuspendPanelAutoHide(window);
                 window.ShowNear(
                     window,
                     new PixelRect(
@@ -1781,6 +1884,561 @@ public sealed class QuickPanelWindowLayoutTests
         if (failure is not null)
             throw new Xunit.Sdk.XunitException(failure.ToString());
     }
+
+    [Theory(Timeout = 10_000)]
+    [InlineData(4)]
+    [InlineData(6)]
+    [InlineData(8)]
+    public async Task VisibleRowCountResizesTheDrawer(int rows)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new QuickPanelWindow();
+                window.Apply(
+                    SettingsWithLaunchers(12) with
+                    {
+                        Wheel = new WheelSettings { VisibleRows = rows }
+                    },
+                    manualLockEnabled: false,
+                    inputStatus: "等待前台应用");
+                InvokeArrangeMenu(window, new Point(37, 280), opensLeft: false);
+
+                var scroller = Assert.IsType<ScrollViewer>(
+                    window.FindName("WheelScroller"));
+                Assert.Equal(WheelMetrics.ViewportHeight(rows), scroller.Height, 3);
+                // Whatever the drawer's height, it stops short of the launcher dock.
+                var bottom = Canvas.GetTop(scroller) + scroller.Height;
+                Assert.True(bottom <= 488, $"The drawer reached {bottom}, past the dock at 488.");
+                var clip = Assert.IsType<RectangleGeometry>(scroller.Clip);
+                Assert.Equal(scroller.Height, clip.Rect.Height, 3);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "STA test thread timed out.");
+        await Task.CompletedTask;
+        if (failure is not null)
+            throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task HidingTheLabelsCollapsesTheCapsuleAndCentresTheIcon()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new QuickPanelWindow();
+                window.Apply(
+                    SettingsWithLaunchers(2) with
+                    {
+                        Wheel = new WheelSettings { ShowLabels = true }
+                    },
+                    manualLockEnabled: false,
+                    inputStatus: "等待前台应用");
+                InvokeArrangeMenu(window, new Point(37, 280), opensLeft: false);
+                var button = Assert.IsType<Button>(window.FindName("RegionCaptureButton"));
+                var grid = Assert.IsType<Grid>(button.Content);
+                var pill = Assert.Single(
+                    grid.Children.OfType<FloatDesk.App.Views.WheelLabelPill>());
+                Assert.Equal(50, grid.ColumnDefinitions[0].Width.Value);
+                Assert.Equal(Visibility.Visible, ((Border)pill.Children[0]).Visibility);
+
+                window.Apply(
+                    SettingsWithLaunchers(2) with
+                    {
+                        Wheel = new WheelSettings { ShowLabels = false }
+                    },
+                    manualLockEnabled: false,
+                    inputStatus: "等待前台应用");
+                InvokeArrangeMenu(window, new Point(37, 280), opensLeft: false);
+                grid = Assert.IsType<Grid>(button.Content);
+                // The icon column takes the whole row, so the disc centres itself instead of
+                // hugging the left edge of an otherwise empty button.
+                Assert.Equal(GridUnitType.Star, grid.ColumnDefinitions[0].Width.GridUnitType);
+                Assert.Equal(
+                    Visibility.Collapsed,
+                    ((Border)Assert.Single(
+                        grid.Children.OfType<FloatDesk.App.Views.WheelLabelPill>()).Children[0]).Visibility);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "STA test thread timed out.");
+        await Task.CompletedTask;
+        if (failure is not null)
+            throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    [Theory(Timeout = 10_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrbGapPushesTheDrawerAwayFromTheSphere(bool opensLeft)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new QuickPanelWindow();
+                window.Apply(
+                    SettingsWithLaunchers(2),
+                    manualLockEnabled: false,
+                    inputStatus: "等待前台应用");
+                var anchor = new Point(opensLeft ? 623 : 37, 280);
+                InvokeArrangeMenu(window, anchor, opensLeft);
+                var scroller = Assert.IsType<ScrollViewer>(window.FindName("WheelScroller"));
+                var before = Canvas.GetLeft(scroller);
+
+                window.Apply(
+                    SettingsWithLaunchers(2) with
+                    {
+                        Wheel = new WheelSettings { OrbGap = 80 }
+                    },
+                    manualLockEnabled: false,
+                    inputStatus: "等待前台应用");
+                InvokeArrangeMenu(window, anchor, opensLeft);
+                var after = Canvas.GetLeft(scroller);
+
+                // More gap always means further from the orb: rightwards when the wheel is on the
+                // left of the sphere, leftwards when it is on the right.
+                Assert.Equal(
+                    80 - WheelMetrics.DefaultOrbGap,
+                    opensLeft ? before - after : after - before,
+                    3);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "STA test thread timed out.");
+        await Task.CompletedTask;
+        if (failure is not null)
+            throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    [Theory(Timeout = 10_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WheelBandRunsFromTheSphereRimToTheCapsules(bool opensLeft)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new QuickPanelWindow();
+                window.Apply(
+                    SettingsWithLaunchers(2),
+                    manualLockEnabled: false,
+                    inputStatus: "等待前台应用");
+                InvokeArrangeMenu(window, new Point(opensLeft ? 623 : 37, 280), opensLeft);
+
+                var scroller = Assert.IsType<ScrollViewer>(window.FindName("WheelScroller"));
+                var band = Assert.IsType<Border>(window.FindName("WheelInputBand"));
+                Assert.Equal(Canvas.GetTop(scroller), Canvas.GetTop(band), 1);
+                Assert.Equal(scroller.Height, band.Height, 1);
+                var anchorX = opensLeft ? 623 : 37;
+                var expected = WheelMetrics.InputBand(
+                    anchorX,
+                    orbHalfWidth: 28,
+                    opensLeft,
+                    Canvas.GetLeft(scroller));
+                Assert.Equal(expected.Left, Canvas.GetLeft(band), 1);
+                Assert.Equal(expected.Width, band.Width, 1);
+                if (opensLeft)
+                {
+                    // The sphere is on the right, so the band starts at the drawer's far edge and ends
+                    // on the sphere's rim.
+                    Assert.Equal(Canvas.GetLeft(scroller), Canvas.GetLeft(band), 1);
+                    Assert.Equal(623 - 28, Canvas.GetLeft(band) + band.Width, 1);
+                }
+                else
+                {
+                    // Mirror image: starts on the sphere's rim, ends with the drawer's far edge.
+                    Assert.Equal(37 + 28, Canvas.GetLeft(band), 1);
+                    Assert.Equal(
+                        Canvas.GetLeft(scroller) + WheelMetrics.ViewportWidth,
+                        Canvas.GetLeft(band) + band.Width,
+                        1);
+                    Assert.True(
+                        Canvas.GetLeft(band) + band.Width >=
+                        Canvas.GetLeft(scroller) + WheelMetrics.RowRail + WheelMetrics.RowWidth,
+                        "The band must cover the capsules.");
+                }
+                Assert.True(
+                    band.Background is not null &&
+                    band.Background is not System.Windows.Media.SolidColorBrush { Color.A: 0 },
+                    "The band has to paint a pixel: a layered window with zero alpha is not on screen " +
+                    "as far as Windows is concerned, so it could not take a wheel notch.");
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "STA test thread timed out.");
+        await Task.CompletedTask;
+        if (failure is not null)
+            throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    [Fact(Timeout = 10_000)]
+    public async Task TheEmptyGlassAroundTheRowsStillTakesTheWheel()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var scroller = CreateScrollableWheelWindow(out var window);
+                var band = Assert.IsType<Border>(window.FindName("WheelInputBand"));
+                var notch = new System.Windows.Input.MouseWheelEventArgs(
+                    System.Windows.Input.Mouse.PrimaryDevice,
+                    Environment.TickCount,
+                    -120)
+                {
+                    RoutedEvent = UIElement.PreviewMouseWheelEvent
+                };
+
+                band.RaiseEvent(notch);
+
+                // Claiming the notch is the point: an unhandled one falls through to the desktop and
+                // the strip between the sphere and the icons reads as dead.
+                Assert.True(notch.Handled, "The band must claim the wheel notch.");
+                PumpDispatcherFor(TimeSpan.FromMilliseconds(400));
+                scroller.UpdateLayout();
+                Assert.True(
+                    scroller.VerticalOffset > 1,
+                    $"The drawer should have scrolled, but the offset is {scroller.VerticalOffset}.");
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "STA test thread timed out.");
+        await Task.CompletedTask;
+        if (failure is not null)
+            throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    /// <summary>
+    /// Windows hit tests a per-pixel-alpha layered window by the alpha of the composited pixel, so a
+    /// region that paints nothing is not there: the wheel notch and the click both go to whatever is
+    /// behind the panel. Every pixel of the band therefore has to carry a non-zero alpha — one step is
+    /// enough and invisible — or the glass between the rows reads as dead input.
+    /// </summary>
+    [Fact(Timeout = 20_000)]
+    public async Task TheWholeWheelBandIsPaintedSoTheOsCanDeliverInput()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new QuickPanelWindow();
+                try
+                {
+                    window.Apply(
+                        SettingsWithLaunchers(6),
+                        manualLockEnabled: false,
+                        inputStatus: "等待前台应用");
+                    InvokeArrangeMenu(window, new Point(37, 240), opensLeft: false);
+                    window.Show();
+                    window.UpdateLayout();
+                    var band = Assert.IsType<Border>(window.FindName("WheelInputBand"));
+                    // The entrance animation is clock-driven and does not run in a test, so the layers
+                    // are lifted by hand: what is measured is the painted surface, not the fade.
+                    Assert.IsType<Grid>(window.FindName("MenuRoot")).Opacity = 1;
+                    Assert.IsType<Canvas>(window.FindName("WheelFanLayer")).Opacity = 1;
+                    window.UpdateLayout();
+                    var bandBounds = band
+                        .TransformToAncestor(window)
+                        .TransformBounds(new Rect(0, 0, band.Width, band.Height));
+                    Assert.True(bandBounds.Width > 200 && bandBounds.Height > 300,
+                        $"The band should span the wheel, but it is {bandBounds.Width:0}x{bandBounds.Height:0}.");
+
+                    var root = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
+                    window.Content = null;
+                    root.Measure(new Size(896, 796));
+                    root.Arrange(new Rect(0, 0, 896, 796));
+                    root.UpdateLayout();
+                    var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(
+                        896,
+                        796,
+                        96,
+                        96,
+                        PixelFormats.Pbgra32);
+                    bitmap.Render(root);
+                    var stride = 896 * 4;
+                    var pixels = new byte[stride * 796];
+                    bitmap.CopyPixels(pixels, stride, 0);
+
+                    var holes = new List<string>();
+                    for (var y = (int)bandBounds.Top + 2; y < bandBounds.Bottom - 2; y += 6)
+                    {
+                        for (var x = (int)bandBounds.Left + 2; x < bandBounds.Right - 2; x += 6)
+                        {
+                            var alpha = pixels[(y * stride) + (x * 4) + 3];
+                            if (alpha == 0)
+                                holes.Add($"{x},{y}");
+                        }
+                    }
+                    Assert.True(
+                        holes.Count == 0,
+                        $"{holes.Count} pixels of the wheel band are fully transparent, so Windows would " +
+                        $"route the wheel and the clicks past the panel there. First: " +
+                        $"{string.Join(" ", holes.Take(8))}.");
+                }
+                finally
+                {
+                    // The window has to be gone before this thread ends: a half-closed one keeps its
+                    // handle, and the next test's panel is deactivated by it as soon as it activates.
+                    window.Close();
+                    PumpDispatcherFor(TimeSpan.FromMilliseconds(150));
+                }
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(15)), "STA test thread timed out.");
+        await Task.CompletedTask;
+        if (failure is not null)
+            throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    /// <summary>
+    /// A click has to land anywhere on a row, not only on the disc or the capsule. The template used to
+    /// be a Grid with no background, which is invisible to hit testing, so the seam between the icon and
+    /// its name and the margins around the capsule swallowed the click and the app never launched.
+    /// </summary>
+    [Fact(Timeout = 20_000)]
+    public async Task EveryPointOfARowBelongsToTheRow()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new QuickPanelWindow();
+                try
+                {
+                    window.Apply(
+                        SettingsWithLaunchers(6),
+                        manualLockEnabled: false,
+                        inputStatus: "等待前台应用");
+                    InvokeArrangeMenu(window, new Point(37, 240), opensLeft: false);
+                    window.Show();
+                    window.UpdateLayout();
+                    var scroller = Assert.IsType<ScrollViewer>(window.FindName("WheelScroller"));
+                var drawer = scroller
+                    .TransformToAncestor(window)
+                    .TransformBounds(new Rect(0, 0, scroller.Width, scroller.Height));
+                var rows = WheelRowButtons(window).ToArray();
+                Assert.True(rows.Length >= 4, "The wheel needs rows to measure.");
+
+                var misses = new List<string>();
+                foreach (var row in rows)
+                {
+                    var bounds = row
+                        .TransformToAncestor(window)
+                        .TransformBounds(new Rect(0, 0, row.Width, row.Height));
+                    bounds.Intersect(drawer);
+                    if (bounds.Width < 40 || bounds.Height < 20)
+                        continue;
+                    // Nine points: both edges, the middle and the diagonals of the visible part.
+                    foreach (var fractionX in new[] { 0.03, 0.5, 0.97 })
+                    {
+                        foreach (var fractionY in new[] { 0.05, 0.5, 0.95 })
+                        {
+                            var point = new Point(
+                                bounds.Left + (bounds.Width * fractionX),
+                                bounds.Top + (bounds.Height * fractionY));
+                            var hit = window.InputHitTest(point) as DependencyObject;
+                            if (!BelongsTo(hit, row))
+                            {
+                                misses.Add(
+                                    $"{row.Name}@{point.X:0},{point.Y:0} -> {hit?.GetType().Name ?? "null"}");
+                            }
+                        }
+                    }
+                }
+                    Assert.True(
+                        misses.Count == 0,
+                        $"{misses.Count} points on a row do not reach the row's button, so a click " +
+                        $"there does nothing: {string.Join("; ", misses.Take(6))}.");
+                }
+                finally
+                {
+                    // Same teardown as above: a window that is only asked to close still holds a handle
+                    // on this thread, and the next test's panel loses activation to it.
+                    window.Close();
+                    PumpDispatcherFor(TimeSpan.FromMilliseconds(150));
+                }
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(15)), "STA test thread timed out.");
+        await Task.CompletedTask;
+        if (failure is not null)
+            throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    private static bool BelongsTo(DependencyObject? hit, DependencyObject ancestor)
+    {
+        for (var node = hit; node is not null; node = Parent(node))
+        {
+            if (ReferenceEquals(node, ancestor))
+                return true;
+        }
+        return false;
+    }
+
+    private static DependencyObject? Parent(DependencyObject node) =>
+        node is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
+            ? System.Windows.Media.VisualTreeHelper.GetParent(node)
+            : LogicalTreeHelper.GetParent(node);
+
+    [Fact(Timeout = 10_000)]
+    public async Task FoldOpeningStacksEveryRowOnAHingeBelowTheOrb()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var window = new QuickPanelWindow();
+                window.Apply(
+                    SettingsWithLaunchers(6) with
+                    {
+                        Wheel = new WheelSettings
+                        {
+                            UnfoldStyle = WheelUnfoldStyle.Fan,
+                            VisibleRows = 8
+                        }
+                    },
+                    manualLockEnabled: false,
+                    inputStatus: "等待前台应用");
+                var anchor = new Point(37, 240);
+                InvokeArrangeMenu(window, anchor, opensLeft: false);
+                InvokePlayEntranceAnimation(window);
+                InvokeStartEntranceWheelMotion(window);
+
+                var scroller = Assert.IsType<ScrollViewer>(window.FindName("WheelScroller"));
+                var viewportTop = Canvas.GetTop(scroller);
+                var viewportBottom = viewportTop + scroller.Height;
+                var rows = WheelRowButtons(window)
+                    .Where(button =>
+                    {
+                        var bounds = WheelSurfaceBounds(window, button, inset: 0);
+                        return bounds.Bottom >= viewportTop + 8 &&
+                               bounds.Top <= viewportBottom - 8;
+                    })
+                    .ToArray();
+                Assert.True(rows.Length >= 4, "The fan needs several rows to be worth measuring.");
+
+                // The hinge is the bottom row's slot: the whole fan starts stacked there.
+                var hingeY = rows.Max(row =>
+                    Canvas.GetTop(scroller) + Canvas.GetTop(row) + (row.Height / 2));
+                for (var index = 0; index < rows.Length; index++)
+                {
+                    var row = rows[index];
+                    var center = new Point(
+                        Canvas.GetLeft(scroller) + Canvas.GetLeft(row) + (row.Width / 2),
+                        Canvas.GetTop(scroller) + Canvas.GetTop(row) + (row.Height / 2));
+                    var fold = RowFoldTransform(row);
+                    Assert.True(
+                        Math.Abs(hingeY - (center.Y + fold.Y)) < 1,
+                        $"Row {index} ('{row.Name}') should start on the hinge: " +
+                        $"slotY={center.Y:0.##}, foldY={fold.Y:0.##}, " +
+                        $"landed={center.Y + fold.Y:0.##}, hinge={hingeY:0.##}.");
+                    // The bottom row is the hinge itself, so it is the only blade that neither
+                    // travels nor turns; every other blade swings in from below.
+                    if (Math.Abs(center.Y - hingeY) > 1)
+                    {
+                        Assert.True(fold.Y > 0, "Rows above the hinge start below their slot.");
+                        Assert.NotEqual(0, ((RotateTransform)
+                            Assert.IsType<TransformGroup>(row.RenderTransform).Children[0]).Angle);
+                    }
+                    Assert.True(
+                        fold.HasAnimatedProperties,
+                        "Every blade has to be carried by its own animation, not parked on the hinge.");
+                }
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "STA test thread timed out.");
+        await Task.CompletedTask;
+        if (failure is not null)
+            throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    private static void SuspendPanelAutoHide(QuickPanelWindow window) =>
+        typeof(QuickPanelWindow)
+            .GetField(
+                "_autoHideOnDeactivate",
+                System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(window, false);
+
+    private static AppSettings SettingsWithLaunchers(int count) =>
+        AppSettings.CreateDefault() with
+        {
+            Brightness = new(ShowBrightnessInWheel: false, ShowNightModeInWheel: false),
+            Launchers = Enumerable.Range(0, count)
+                .Select(index => new LauncherItem(
+                    Guid.NewGuid(),
+                    $"应用 {index + 1}",
+                    LauncherKind.Exe,
+                    $@"C:/Apps/row{index}.exe",
+                    [],
+                    null,
+                    index,
+                    ShowInWheel: true))
+                .ToArray()
+        };
 
     private static void InvokeArrangeMenu(
         QuickPanelWindow window,
@@ -1842,7 +2500,14 @@ public sealed class QuickPanelWindowLayoutTests
             modifiers: null)
             ?? throw new InvalidOperationException(
                 "OnDeactivated was not found.");
-        method.Invoke(window, [window, EventArgs.Empty]);
+        var autoHide = typeof(QuickPanelWindow).GetField("_autoHideOnDeactivate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var previous = autoHide.GetValue(window);
+        // Unrelated native activation remains suspended, but this explicit event
+        // must exercise the production auto-hide path rather than the test guard.
+        autoHide.SetValue(window, true);
+        try { method.Invoke(window, [window, EventArgs.Empty]); }
+        finally { autoHide.SetValue(window, previous); }
     }
 
     private static void InvokeSmoothWheelScroll(
@@ -1941,6 +2606,54 @@ public sealed class QuickPanelWindowLayoutTests
             Dispatcher.PushFrame(frame);
         }
     }
+
+    /// <summary>
+    /// Every row that can appear in the wheel: the built-in actions live in the window's canvas and
+    /// the launcher, audio and brightness rows live in the drawer's canvas.
+    /// </summary>
+    private static Button[] WheelRowButtons(QuickPanelWindow window)
+    {
+        string[] fixedRows =
+        [
+            "RegionCaptureButton",
+            "WindowCaptureButton",
+            "MonitorCaptureButton",
+            "AiButton",
+            "AssistantButton",
+            "NotesButton",
+            "InputLockButton",
+            "SettingsButton",
+            "TranslateSelectionButton",
+            "TranslateRegionButton",
+            "TranslateSubtitlesButton",
+            "ExtractRegionTextButton",
+            "DesktopSessionsButton",
+            "RunDesktopTaskButton"
+        ];
+        var actions = fixedRows
+            .Select(name => window.FindName(name))
+            .OfType<Button>()
+            .Where(button => button.Visibility == Visibility.Visible);
+        var dynamicRows = Assert.IsType<Canvas>(window.FindName("WheelCanvas"))
+            .Children
+            .OfType<Button>()
+            .Where(button => button.Visibility == Visibility.Visible);
+        return [.. actions, .. dynamicRows];
+    }
+
+    private static TranslateTransform RowFoldTransform(Button row) =>
+        Assert.IsType<TransformGroup>(row.RenderTransform)
+            .Children
+            .OfType<TranslateTransform>()
+            .First();
+
+    private static TranslateTransform RowArcTransform(Button row) =>
+        Assert.IsType<TransformGroup>(row.RenderTransform)
+            .Children
+            .OfType<TranslateTransform>()
+            .Last();
+
+    private static double RowArcOffset(Button row) => RowArcTransform(row).X;
 
     private static Rect SurfaceBounds(
         FrameworkElement element,

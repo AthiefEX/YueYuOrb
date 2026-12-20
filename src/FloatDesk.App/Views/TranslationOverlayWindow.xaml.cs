@@ -78,6 +78,7 @@ public partial class TranslationOverlayWindow : Window
     public TranslationOverlayWindow()
     {
         InitializeComponent();
+        GlassWindowFrame.UseEndfieldPopupClose(this, CloseButton);
         _clipboardWriter = text => Clipboard.SetText(text);
         ShowActivated = false;
         ShowInTaskbar = false;
@@ -207,13 +208,16 @@ public partial class TranslationOverlayWindow : Window
         OriginalTextBlock.FontSize = Math.Max(12, fontSize - 5);
         StatusTextBlock.FontSize = Math.Clamp(fontSize * 0.62, 11, 16);
 
-        if (Application.Current is { } application)
+        // The application runtime owns its shared palette and wallpaper. Standalone hosts
+        // still need the overlay to initialize their resources.
+        if (Application.Current is { } application && application is not App)
         {
             ThemeService.ApplyToResources(
                 application.Resources,
                 settings.General.Theme,
                 SystemParameters.HighContrast,
-                ThemeService.SystemUsesDarkTheme());
+                ThemeService.SystemUsesDarkTheme(),
+                settings.General.UiStyle);
         }
     }
 
@@ -683,15 +687,13 @@ public partial class TranslationOverlayWindow : Window
         TransitionLayer.Visibility = Visibility.Visible;
         SubtitleSurface.Visibility = Visibility.Collapsed;
         SubtitleControlBar.Visibility = Visibility.Collapsed;
-        OverlayCard.SetResourceReference(
-            Border.BackgroundProperty,
-            "SettingsCardBrush");
+        OverlayCard.ClearValue(Border.BackgroundProperty);
         OverlayCard.SetResourceReference(
             Border.BorderBrushProperty,
             "SettingsLineBrush");
         OverlayCard.BorderThickness = new Thickness(0);
         OverlayCard.Padding = new Thickness(0);
-        OverlayCard.CornerRadius = new CornerRadius(16);
+        OverlayCard.ClearValue(Border.CornerRadiusProperty);
         MinWidth = MinimumInteractiveWidth;
         MaxWidth = MaximumSubtitleWidth;
         Width = DefaultOverlayWidth;

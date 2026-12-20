@@ -11,12 +11,7 @@ public partial class CountdownWindow : Window
     {
         InitializeComponent();
         if(Content is System.Windows.Controls.Border card){GlassWindowFrame.SetEnabled(card,true);GlassWindowFrame.Prepare(this);}
-        Closing += (_, args) =>
-        {
-            args.Cancel = true;
-            _completed.TrySetResult(false);
-            Hide();
-        };
+        Closed += (_, _) => _completed.TrySetResult(false);
         Loaded += (_, _) => Activate();
     }
 
@@ -28,7 +23,7 @@ public partial class CountdownWindow : Window
     public void Finish()
     {
         _completed.TrySetResult(true);
-        Hide();
+        Close();
     }
 
     private void OnPreviewKeyDown(
@@ -37,8 +32,7 @@ public partial class CountdownWindow : Window
     {
         if (e.Key != System.Windows.Input.Key.Escape)
             return;
-        _completed.TrySetResult(false);
-        Hide();
+        Close();
         e.Handled = true;
     }
 }

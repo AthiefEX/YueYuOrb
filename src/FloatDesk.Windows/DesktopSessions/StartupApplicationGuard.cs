@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using FloatDesk.Windows.Launcher;
 
 namespace FloatDesk.Windows.DesktopSessions;
 
@@ -9,6 +10,81 @@ public sealed record StartupProcessIdentity(uint SessionId, string ExecutablePat
 
 public static class StartupApplicationGuard
 {
+    public static bool IsRunningInLocalSession(string path, uint childSession)
+    {
+        using var current = Process.GetCurrentProcess();
+        var parentSession = current.SessionId;
+        return IsRunningInSession(path, checked((uint)parentSession)) ||
+            (childSession != uint.MaxValue && IsRunningInSession(path, childSession));
+    }
+
+    public static bool IsRunningInSession(string path, uint sessionId)
+    {
+        var executable = NormalizeExecutablePath(path);
+        if (executable is null || sessionId == 0 || sessionId == uint.MaxValue)
+            return false;
+
+        var candidates = Process.GetProcessesByName(
+            Path.GetFileNameWithoutExtension(executable));
+        try
+        {
+            foreach (var process in candidates)
+            {
+                try
+                {
+                    if (process.SessionId == sessionId &&
+                        !process.HasExited &&
+                        string.Equals(
+                            process.MainModule?.FileName,
+                            executable,
+                            StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or
+                    System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+                {
+                }
+            }
+            return false;
+        }
+        finally
+        {
+            foreach (var process in candidates)
+                process.Dispose();
+        }
+    }
+
+    public static bool IsRunningInHostOrTargetSession(
+        string path,
+        uint hostSession,
+        uint targetSession)
+    {
+        return IsRunningInSession(path, hostSession) ||
+            (targetSession != hostSession &&
+             IsRunningInSession(path, targetSession));
+    }
+
+    public static bool ShouldLaunchIntoSession(
+        uint targetSession,
+        uint hostSession,
+        string executable,
+        IReadOnlyList<StartupProcessIdentity> processes)
+    {
+        var normalized = NormalizeExecutablePath(executable);
+        if (normalized is null ||
+            targetSession == 0 ||
+            hostSession == 0 ||
+            targetSession == hostSession)
+            return false;
+
+        return !processes.Any(process =>
+            (process.SessionId == hostSession || process.SessionId == targetSession) &&
+            string.Equals(
+                NormalizeExecutablePath(process.ExecutablePath),
+                normalized,
+                StringComparison.OrdinalIgnoreCase));
+    }
+
     public static bool ShouldLaunch(uint currentSession, uint consoleSession, string executable,
         IReadOnlyList<StartupProcessIdentity> processes) =>
         consoleSession != uint.MaxValue && currentSession == consoleSession &&
@@ -71,4 +147,19 @@ public static class StartupApplicationGuard
 
     [DllImport("kernel32.dll")]
     private static extern uint WTSGetActiveConsoleSessionId();
+
+    private static string? NormalizeExecutablePath(string path)
+    {
+        if (!Path.IsPathFullyQualified(path))
+            return null;
+        if (Path.GetExtension(path).Equals(".lnk", StringComparison.OrdinalIgnoreCase))
+            path = LauncherEntryResolver.ReadShortcutTarget(path) ?? string.Empty;
+        if (!Path.IsPathFullyQualified(path) ||
+            !Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            return null;
+        try { return Path.GetFullPath(path); }
+        catch (Exception exception) when (
+            exception is ArgumentException or NotSupportedException or PathTooLongException)
+        { return null; }
+    }
 }

@@ -6,6 +6,22 @@ namespace FloatDesk.App;
 
 internal sealed partial class AppRuntime
 {
+    private void DisposeDesktopModules()
+    {
+        _desktopSessionControl.DisposeAsync()
+            .AsTask().GetAwaiter().GetResult();
+        _desktopAutomationControl.Dispose();
+        _productOperations.Dispose();
+        _automationActivation.Dispose();
+        _desktopSessions.Dispose();
+        _hyperVConsoleController.Dispose();
+        _settingsConsole.Dispose();
+        _settingsNativeConsole.Dispose();
+        _desktopSessionBootstrapStore?.Dispose();
+        _desktopStartupLedger.Dispose();
+        _desktopTaskLedger.Dispose();
+    }
+
     private System.Windows.Controls.Primitives.Popup? _desktopSessionPicker;
     private readonly HyperVConsoleController _hyperVConsoleController = new();
     private static readonly string DesktopSessionBrokerPath = Path.Combine(
@@ -29,6 +45,8 @@ internal sealed partial class AppRuntime
     {
         if (environment.Backend == DesktopSessionBackendKind.HyperV)
         {
+            _hyperVConsoleController.FallbackReported = code => _ = _logger.WriteAsync("hyperv.console.native-fallback",
+                new Dictionary<string, object?> { ["errorCode"] = code, ["stage"] = "AuthenticatedRdpPreparation" });
             var endpoints = new HyperVAgentEndpointRegistry();
             var secrets = new DpapiHyperVPairingSecretStore();
             var backend = new HyperVSessionBackend(
@@ -39,7 +57,7 @@ internal sealed partial class AppRuntime
                 {
                     var current = _settings.Current.DesktopSessions.Environments.FirstOrDefault(item => item.Id == environment.Id) ?? environment;
                     return _hyperVConsoleController.ShowAsync(id, current.DesktopWidth, current.DesktopHeight,
-                        current.HostSharingEnabled ? current.HostSharedPaths : [],
+                        DesktopSessionSharing.ActivePaths(current),
                         () => OnHyperVConsoleClosedAsync(environment.Id, id), token,
                         saveResolution: async (width, height) =>
                         {
@@ -214,7 +232,11 @@ internal sealed partial class AppRuntime
         {
             var result = await _desktopSessions.StartEnvironmentAsync(environmentId, _lifetime.Token);
             if (!result.Success)
+            {
                 _tray?.ShowWarning("桌面分身", result.Message);
+                var environment = _settings.Current.DesktopSessions.Environments.FirstOrDefault(item => item.Id == environmentId);
+                await ReportEnvironmentFailureAsync(environment?.Backend == DesktopSessionBackendKind.HyperV ? FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.HyperV : FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.LocalDesktop, result.ErrorCode);
+            }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception) { _tray?.ShowWarning("桌面分身", $"启动失败：{exception.Message}"); }

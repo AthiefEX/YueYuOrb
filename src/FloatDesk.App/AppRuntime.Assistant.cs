@@ -24,10 +24,7 @@ internal sealed partial class AppRuntime
         _assistantStore = new AssistantStore(Path.Combine(directory, "assistant.db"));
         _assistantCredentials = new AssistantCredentialStore(Path.Combine(directory, "secrets.dat"));
         _assistantHttp = AssistantApiClient.CreateHttpClient();
-        var bridge = new AssistantTaskBridge(_settings, _desktopSessions.RunAsync, _desktopSessions.IsEnvironmentReady);
         var model = new AssistantApiClient(_assistantHttp);
-        var retrieval = new AssistantRetrievalService(_assistantStore, new AssistantEmbeddingClient(_assistantHttp), _assistantCredentials);
-        _assistantRuntime = new AssistantRuntime(() => _settings.Current.Assistant, _assistantStore, model, _assistantCredentials, bridge, retrieval);
         _assistantLearningWorker = new AssistantLearningWorker(_assistantStore, model, _assistantCredentials);
         var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
         _assistantLearningWorker.CandidatesChanged += () => { if (!dispatcher.HasShutdownStarted) _ = dispatcher.BeginInvoke(() => { if (GetTool<SettingsWindow>() is { IsVisible: true } window) window.RefreshAssistantKnowledge(); }); };
@@ -40,7 +37,24 @@ internal sealed partial class AppRuntime
 
     private AssistantWindow CreateAssistantWindow()
     {
-        var window = new AssistantWindow(_paths, _settings, _assistantStore!, _assistantRuntime!, OpenAssistantSettings);
+        var http = AssistantApiClient.CreateHttpClient();
+        var bridge = new AssistantTaskBridge(_settings, _desktopSessions.RunAsync, _desktopSessions.IsEnvironmentReady, _productOperations);
+        var retrieval = new AssistantRetrievalService(_assistantStore!, new AssistantEmbeddingClient(http), _assistantCredentials!);
+        var runtime = new AssistantRuntime(() => _settings.Current.Assistant, _assistantStore!, new AssistantApiClient(http), _assistantCredentials!, bridge, retrieval);
+        AssistantWindow window;
+        try
+        {
+            window = new AssistantWindow(_paths, _settings, _assistantStore!, runtime, OpenAssistantSettings, webOnly: true);
+            window.EnableWebWorkspace(OpenAssistantSettings, http, _assistantCredentials!);
+        }
+        catch { runtime.Dispose(); http.Dispose(); throw; }
+        _assistantRuntime = runtime;
+        window.Closed += (_, _) =>
+        {
+            _assistantRuntime = null;
+            runtime.Dispose();
+            http.Dispose();
+        };
         window.VoiceRequested += () => OnAssistantVoiceRequested(window);
         window.StopSpeechRequested += () => StopAssistantAudio();
         window.ReplyCompleted += text => SpeakAssistantReply(text);
@@ -50,7 +64,7 @@ internal sealed partial class AppRuntime
     private void OpenAssistant()
     {
         _panel?.HideAnimated();
-        if (!_settings.Current.Assistant.Enabled) { OpenAssistantSettings(); return; }
+        _ = _logger.WriteAsync("assistant.open",new Dictionary<string,object?>{["enabled"]=_settings.Current.Assistant.Enabled});
         ShowTool(ToolWindow.Assistant);
     }
 

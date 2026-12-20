@@ -20,11 +20,23 @@ public sealed class AssistantSearchTests
         Assert.Equal("public query", model.Request.Messages[^1].Content); Assert.Equal("profile-key", model.Request.ApiKey);
         Assert.Contains("https://source.test/article", result); Assert.Contains("服务返回", result);
     }
+    [Fact]
+    public async Task UserOptInDoesNotNeedDialogAndIncludesWebSnippets()
+    {
+        var model = new Model();
+        var service = new AssistantSearchService(model, new Credentials());
+        var settings = new AssistantSettings { Endpoint = "https://api.deepseek.com", Model = "deepseek-flash" };
+        var result = await service.SearchUserQueryAsync(settings, "current query", CancellationToken.None);
+        Assert.NotNull(model.Request);
+        Assert.False(AssistantPrivacy.RequiresApproval(model.Request));
+        Assert.True(model.Request.Features?.WebSearch);
+        Assert.Contains("网页摘要内容", result);
+    }
     private sealed class Model : IAssistantModelClient
     {
         public AssistantChatRequest? Request;
         public async IAsyncEnumerable<AssistantChatDelta> StreamAsync(AssistantChatRequest request, [EnumeratorCancellation] CancellationToken token)
-        { Request = request; await Task.Yield(); token.ThrowIfCancellationRequested(); yield return new("answer") { Sources = [new("article", "https://source.test/article")] }; yield return new(IsComplete: true); }
+        { Request = request; await Task.Yield(); token.ThrowIfCancellationRequested(); yield return new("answer") { Sources = [new("article", "https://source.test/article") { Snippet = "网页摘要内容" }] }; yield return new(IsComplete: true); }
     }
     private sealed class Credentials : IAssistantCredentialStore
     {

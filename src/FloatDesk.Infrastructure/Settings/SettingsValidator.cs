@@ -20,6 +20,19 @@ public static partial class SettingsValidator
             errors.Add("FloatingBrowser.Bounds are invalid.");
         if (value.CustomBackground is null || !double.IsFinite(value.CustomBackground.Opacity) || value.CustomBackground.Opacity is < 0 or > 1)
             errors.Add("CustomBackground.Opacity must be between 0 and 1.");
+        if (value.CustomBackground is { } background)
+        {
+            ValidateWindowBackground(background.Assistant, nameof(background.Assistant));
+            ValidateWindowBackground(background.Notes, nameof(background.Notes));
+            ValidateWindowBackground(background.Browser, nameof(background.Browser));
+        }
+
+        void ValidateWindowBackground(WindowCustomBackgroundSettings? window, string target)
+        {
+            if (window is null || !double.IsFinite(window.Opacity) || window.Opacity is < 0 or > 1)
+                errors.Add($"CustomBackground.{target}.Opacity must be between 0 and 1.");
+        }
+
         if (value.SteamNetwork is null)
             errors.Add("SteamNetwork settings are required.");
         if (value.SchemaVersion != AppSettings.CurrentSchemaVersion)

@@ -8,6 +8,20 @@ namespace FloatDesk.Ui.Tests;
 
 public sealed class AssistantTaskBridgeTests
 {
+    [Fact]
+    public async Task ProductRepairRequiresComputerPermissionAndExplicitPreview()
+    {
+        var settings = new Settings();
+        using var product = new FloatDesk.App.ProductOperationService((_, _) => Task.FromResult(new DesktopSessionControlResponse(true, null, null, null, null, null, null, null, null)));
+        var bridge = new AssistantTaskBridge(settings, (_, _, _) => throw new InvalidOperationException("must not run"), product: product);
+        var repair = new AssistantToolCall("repair", "product_execute", "{\"action\":\"environment.repair\",\"option\":\"enable-child\"}");
+        Assert.Throws<InvalidOperationException>(() => bridge.Preview(repair, GlobalTaskTarget.Id));
+        await settings.UpdateAsync(current => current with { Assistant = current.Assistant with { AllowComputerControl = true } }, default);
+        var preview = bridge.Preview(repair, GlobalTaskTarget.Id);
+        Assert.True(preview.AlwaysConfirm);
+        await settings.UpdateAsync(current => current with { Assistant = current.Assistant with { AllowComputerControl = false } }, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => bridge.ExecuteAsync(preview, default));
+    }
     [Theory]
     [InlineData("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")]
     [InlineData("C:\\Windows\\System32\\cmd.exe")]

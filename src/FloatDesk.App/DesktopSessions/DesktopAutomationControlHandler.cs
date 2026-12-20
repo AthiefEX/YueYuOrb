@@ -4,7 +4,7 @@ using FloatDesk.Windows.DesktopSessions;
 
 namespace FloatDesk.App.DesktopSessions;
 
-public sealed class DesktopAutomationControlHandler(ISettingsCoordinator settings, DesktopSessionApplicationService service, AutomationConnectionRegistry? connections=null) : IDesktopSessionControlHandler, IDisposable
+public sealed class DesktopAutomationControlHandler(ISettingsCoordinator settings, DesktopSessionApplicationService service, AutomationConnectionRegistry? connections=null, ProductOperationService? product=null) : IDesktopSessionControlHandler, IDisposable
 {
     private readonly object _sync = new();
     private readonly Dictionary<Guid, Job> _jobs = [];
@@ -22,6 +22,13 @@ public sealed class DesktopAutomationControlHandler(ISettingsCoordinator setting
             var client=connections?.AuthorizedClient(request);
             if(connections is not null&&client is null)
                 return DesktopSessionControlResponse.Fail("ConnectionNotTrusted","请在月语弹窗或“自动任务 → 外部 agent”中开启此连接。");
+            if (request.Operation is "automation.product" or "automation.product-status")
+            {
+                if (client is null || product is null) return DesktopSessionControlResponse.Fail("ProductControlUnavailable", "产品操作需要已信任的连接与可用宿主。");
+                return request.Operation == "automation.product-status" ? product.Status(request.RunId ?? Guid.Empty)
+                    : request.ProductOperation is { } operation ? product.Submit(operation, request.RunId ?? Guid.Empty, () => connections?.AuthorizedClient(request) is not null)
+                    : DesktopSessionControlResponse.Fail("ProductOperationMissing", "缺少结构化产品操作。");
+            }
             var current = settings.Current.DesktopSessions;
             if (request.Operation == "automation.list") return Reply() with
             {

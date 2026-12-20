@@ -7,6 +7,7 @@ namespace FloatDesk.App;
 public sealed class TrayService : IDisposable
 {
     private readonly NotifyIcon _icon;
+    private readonly Icon _trayIcon;
     private readonly ToolStripMenuItem _subtitlePauseItem;
     private readonly ToolStripMenuItem _subtitleReselectItem;
     private readonly ToolStripMenuItem _subtitleStopItem;
@@ -69,9 +70,10 @@ public sealed class TrayService : IDisposable
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("退出", null, (_, _) => exit());
 
+        _trayIcon = AppIcon.Create();
         _icon = new NotifyIcon
         {
-            Icon = AppIcon.Create(),
+            Icon = _trayIcon,
             Text = $"{ProductInfo.Name}悬浮助手",
             Visible = true,
             ContextMenuStrip = menu
@@ -120,6 +122,7 @@ public sealed class TrayService : IDisposable
         _disposed = true;
         _icon.Visible = false;
         _icon.Dispose();
+        _trayIcon.Dispose();
     }
 
     private void RunOnCreatedThread(Action action)
@@ -146,26 +149,19 @@ internal static class AppIcon
 {
     public static Icon Create()
     {
-        using var bitmap = new Bitmap(32, 32);
-        using (var graphics = Graphics.FromImage(bitmap))
+        try
         {
-            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using var background = new SolidBrush(
-                System.Drawing.Color.FromArgb(15, 81, 68));
-            graphics.FillEllipse(background, 1, 1, 30, 30);
-
-            using var crescent = new System.Drawing.Drawing2D.GraphicsPath(
-                System.Drawing.Drawing2D.FillMode.Alternate);
-            crescent.AddEllipse(5, 4, 20, 20);
-            crescent.AddEllipse(11, 1, 19, 19);
-            using var moon = new SolidBrush(
-                System.Drawing.Color.FromArgb(246, 241, 224));
-            graphics.FillPath(moon, crescent);
-
-            using var accent = new SolidBrush(
-                System.Drawing.Color.FromArgb(225, 178, 96));
-            graphics.FillEllipse(accent, 21, 20, 7, 7);
+            using var stream = typeof(AppIcon).Assembly.GetManifestResourceStream("YueYuOrb.ico");
+            if (stream is not null)
+            {
+                using var icon = new Icon(stream, SystemInformation.SmallIconSize);
+                return (Icon)icon.Clone();
+            }
         }
-        return Icon.FromHandle(bitmap.GetHicon());
+        catch (Exception error) when (error is ArgumentException or IOException or System.Runtime.InteropServices.ExternalException)
+        {
+            // Keep notifications available if the embedded icon cannot be loaded.
+        }
+        return (Icon)SystemIcons.Application.Clone();
     }
 }

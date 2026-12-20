@@ -37,14 +37,14 @@ public sealed partial class AssistantWindow
         foreach (var hit in hits)
         {
             var citation = new AssistantCitation(hit.Id, hit.Kind, hit.Title, hit.Locator, hit.Revision);
-            _assistantReferenceBar.Children.Add(ActionButton("引用 · " + hit.Title, (_, _) => _ = OpenAssistantCitationAsync(citation)));
+            _assistantReferenceBar.Children.Add(ChipButton("引用 · " + hit.Title, (_, _) => _ = OpenAssistantCitationAsync(citation)));
         }
     });
     private void AddAssistantCitationButtons(Panel panel, AssistantMessage message)
     {
         if (message.References.Count == 0) return;
         var row = new WrapPanel { Margin = new Thickness(10, 0, 10, 6) };
-        foreach (var citation in message.References) { var button = ActionButton("来源 · " + citation.Title, (_, _) => _ = OpenAssistantCitationAsync(citation)); button.ToolTip = citation.Locator + " · 修订" + citation.Revision; row.Children.Add(button); }
+        foreach (var citation in message.References) { var button = ChipButton("来源 · " + citation.Title, (_, _) => _ = OpenAssistantCitationAsync(citation)); button.ToolTip = citation.Locator + " · 修订" + citation.Revision; row.Children.Add(button); }
         panel.Children.Add(row);
     }
     private Task OpenAssistantCitationAsync(AssistantCitation citation) => UiActionAsync(async () =>

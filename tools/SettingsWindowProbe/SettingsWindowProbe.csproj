@@ -7,6 +7,7 @@
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="../../src/FloatDesk.App/App.xaml" Link="ProbeApp.xaml" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/FloatDesk.App/FloatDesk.App.csproj" />
   </ItemGroup>
 </Project>

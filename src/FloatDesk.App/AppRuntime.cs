@@ -4,6 +4,7 @@ using System.Windows.Threading;
 using FloatDesk.App.Coordination;
 using FloatDesk.App.DesktopSessions;
 using FloatDesk.App.Launcher;
+using FloatDesk.App.Modules;
 using FloatDesk.App.Translation;
 using FloatDesk.App.ViewModels;
 using FloatDesk.App.Views;
@@ -14,7 +15,6 @@ using FloatDesk.Core.Input;
 using FloatDesk.Core.Models;
 using FloatDesk.Infrastructure.Diagnostics;
 using FloatDesk.Infrastructure.DesktopSessions;
-using FloatDesk.Infrastructure.Notes;
 using FloatDesk.Infrastructure.Settings;
 using FloatDesk.Infrastructure.Translation;
 using FloatDesk.Windows.Foreground;
@@ -32,12 +32,10 @@ internal sealed partial class AppRuntime : IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly FileLogger _logger;
     private readonly SettingsCoordinator _settings;
-    private readonly SqliteNoteRepository _notes;
+    private readonly NotesModule _notes;
     private readonly ForegroundMonitor _foreground;
     private readonly InputLockEngine _input;
     private readonly WindowsAppLauncher _launcher = new();
-    private readonly FloatDesk.Windows.Audio.WindowsAudioService _audio = new();
-    private AudioControlWindow? _audioWindow;
     private readonly LauncherIconExtractor _launcherIconExtractor;
     private readonly LauncherIconCache _launcherIconCache;
     private readonly DpapiTranslationCredentialStore _translationCredentials;
@@ -70,7 +68,6 @@ internal sealed partial class AppRuntime : IDisposable
     private OrbWindow? _orb;
     private QuickPanelWindow? _panel;
     private TrayService? _tray;
-    private HotkeyService? _hotkeys;
     private ForegroundSnapshot _current = EmptySnapshot();
     private ForegroundSnapshot? _lastExternal;
     private ForegroundSnapshot? _wheelTranslationTarget;
@@ -92,7 +89,7 @@ internal sealed partial class AppRuntime : IDisposable
             paths.LauncherIcons,
             _launcherIconExtractor.ExtractPngAsync,
             LauncherEntryResolver.GetIconSources);
-        _logger = new FileLogger(paths.Logs);
+        _logger = new FileLogger(paths.Logs, incidents: new FloatDesk.Infrastructure.Diagnostics.IncidentArchive(Path.Combine(paths.Root, "incidents"), paths.Logs));
         _steamNetwork.Diagnostic += diagnostic => _ = _logger.WriteAsync(
             "network.upstream",
             new Dictionary<string, object?>
@@ -107,6 +104,7 @@ internal sealed partial class AppRuntime : IDisposable
                 ["certificateValidated"] = diagnostic.CertificateValidated
             });
         _settings = new SettingsCoordinator(new JsonSettingsStore(paths.Root));
+        _compatibilityService = new CompatibilityService(paths.Root, _settings, _logger);
         _desktopTaskLedger = new DesktopTaskExecutionLedger(
             Path.Combine(paths.Root, "desktop-sessions"));
         _desktopStartupLedger = new SessionExecutionLedger(
@@ -122,7 +120,10 @@ internal sealed partial class AppRuntime : IDisposable
         _desktopSessions = new DesktopSessionApplicationService(
             () => _settings.Current,
             _desktopTaskLedger,
-            desktopSessionHost);
+            desktopSessionHost,
+            log: (eventName, properties) =>
+                _ = _logger.WriteAsync(eventName, properties),
+            incidents: new FloatDesk.Infrastructure.Diagnostics.IncidentArchive(Path.Combine(paths.Root, "incidents"), Path.Combine(paths.Root, "logs")));
         _automationConnections=new AutomationConnectionRegistry(_settings);
         _automationConnections.ConfirmationRequested+=client=>
         {
@@ -135,9 +136,11 @@ internal sealed partial class AppRuntime : IDisposable
             });
         };
         _automationActivation=new AutomationTaskActivation(_settings,_desktopSessions);
-        _desktopAutomationControl = new DesktopAutomationControlHandler(_settings,_desktopSessions,_automationConnections);
+        _productOperations = new ProductOperationService((request, token) => ExecuteProductOperationAsync(request, token),
+            (request, authorized, token) => ExecuteProductOperationAsync(request, token, authorized));
+        _desktopAutomationControl = new DesktopAutomationControlHandler(_settings,_desktopSessions,_automationConnections,_productOperations);
         _desktopSessionControl = new DesktopSessionControlServer(_desktopAutomationControl);
-        _notes = new SqliteNoteRepository(paths.NotesDatabase);
+        _notes = new NotesModule(paths.NotesDatabase);
         _translationCredentials = new DpapiTranslationCredentialStore(
             Path.Combine(paths.Root, "translation-secrets.dat"));
         _translationOverlay = new TranslationOverlayWindow();
@@ -162,27 +165,27 @@ internal sealed partial class AppRuntime : IDisposable
             diagnostics: (eventName, properties) =>
                 _ = _logger.WriteAsync(eventName, properties),
             subtitleWarning: ShowSubtitleWarning);
+        _translationRuntime.EnvironmentIssueReported += code => _ = ReportEnvironmentFailureAsync(FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.Ocr, code);
         _input = new InputLockEngine(
             new WindowsInputBackend(),
             new WindowsKeyboardSwitchGuard());
+        RegisterFeatures();
     }
 
     public async Task InitializeAsync()
     {
         await _logger.WriteAsync("startup.begin");
+        try { var recovered=FloatDesk.Windows.DesktopSessions.HyperVSharedDriveLease.RecoverOrphans();if(recovered>0)await _logger.WriteAsync("sharing.orphans.recovered",new Dictionary<string,object?>{["count"]=recovered}); }
+        catch(Exception error)when(error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception){await _logger.WriteExceptionAsync("sharing.recovery.failed",error,"RecoverSharedDrives");}
         try { await FloatDesk.Infrastructure.Settings.UserDataArchive.ApplyPendingAsync(_paths.Root, _lifetime.Token); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException)
         {
             await _logger.WriteAsync("userdata.pending.failed", new Dictionary<string, object?> { ["errorType"] = error.GetType().Name });
         }
         await _settings.InitializeAsync(_lifetime.Token);
-        ThemeService.Apply(_settings.Current.General.Theme);
+        ThemeService.Apply(_settings.Current.General.Theme, _settings.Current.General.UiStyle);
         ThemeService.ApplyCustomBackground(_settings.Current, _paths.Assets);
-        try { await _steamNetwork.RecoverRuntimeAsync(_lifetime.Token); }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
-        {
-            await _logger.WriteAsync("network.recovery.failed", new Dictionary<string, object?> { ["errorType"] = exception.GetType().Name });
-        }
+        await RecoverNetworkModuleAsync();
         _desktopSessionControl.Start();
         if (_settings.Current.General.StartWithWindows)
         {
@@ -193,20 +196,8 @@ internal sealed partial class AppRuntime : IDisposable
                     new Dictionary<string, object?> { ["errorType"] = exception.GetType().Name });
             }
         }
-        await _notes.InitializeAsync(_lifetime.Token);
-        InitializeAssistant();
-        _ = _notes.PurgeDeletedAsync(
-            DateTimeOffset.UtcNow.AddDays(-30),
-            _lifetime.Token);
-
-        var factories = new Dictionary<ToolWindow, Func<Window>>
-        {
-            [ToolWindow.QuickPanel] = () => _panel!,
-            [ToolWindow.Settings] = CreateSettingsWindow,
-            [ToolWindow.AiBrowser] = CreateAiWindow,
-            [ToolWindow.Assistant] = CreateAssistantWindow,
-            [ToolWindow.Notes] = CreateNotesWindow
-        };
+        await _features.PrepareAsync();
+        var factories = _features.CreateWindowFactories();
         _orb = new OrbWindow(
             OpenQuickPanel,
             OnOrbPositionChanged,
@@ -220,60 +211,13 @@ internal sealed partial class AppRuntime : IDisposable
             panelOpenState: () => _panel?.IsPanelOpen == true);
         _orb.AdditionalCollapseBlock = () => _audioWindow?.IsVisible == true || _brightnessWindow?.IsVisible == true;
         _panel = new QuickPanelWindow(_launcherIconCache);
+        _panel.PanelOpenChanged += open => _orb?.SetPanelOpenVisual(open);
         _panel.LaunchRequested += OnLaunchRequested;
         _panel.SettingsRequested += ShowSettings;
-        _panel.InputLockToggleRequested += ToggleManualEnglish;
-        _panel.AiRequested += OpenAi;
-        _panel.AssistantRequested += OpenAssistant;
-        _panel.NotesRequested += OpenNotes;
-        _panel.CaptureRequested += mode => _ = StartCaptureAsync(mode);
-        _panel.TranslateSelectionRequested +=
-            OnTranslateSelectionRequested;
-        _panel.TranslateRegionRequested +=
-            OnTranslateRegionRequested;
-        _panel.TranslateSubtitlesRequested +=
-            OnTranslateSubtitlesRequested;
-        _panel.ExtractRegionTextRequested += OnExtractRegionTextRequested;
-        _panel.DesktopSessionsRequested += OnDesktopSessionsRequested;
-        _panel.DesktopTaskRequested += OnDesktopTaskRequested;
-        _panel.AudioRequested += OpenAudioControls;
-        _panel.NetworkRequested += ToggleSteamNetwork;
-        _panel.BrightnessRequested += OpenBrightnessControls;
-        _panel.NightModeRequested += ToggleNightMode;
-        _panel.AudioGroupRequested += group => _ = CycleAudioGroupAsync(group);
-        _translationOverlay.PauseResumeRequested +=
-            OnToggleSubtitlePauseRequested;
-        _translationOverlay.ReselectRegionRequested +=
-            OnReselectSubtitleRegionRequested;
-        _translationOverlay.StopSubtitleRequested +=
-            OnStopSubtitlesRequested;
-        _translationOverlay.InteractiveOperationDismissed +=
-            _translationRuntime.OnInteractiveOperationDismissed;
-        _translationOverlay.TranslateExtractedTextRequested += OnTranslateExtractedTextRequested;
-        _translationRuntime.SubtitleStateChanged +=
-            UpdateSubtitleTrayState;
+        _features.AttachWheel(_panel);
 
         _coordinator = new WindowCoordinator(factories, _orb, _panel);
-        _coordinator.RegisterCaptureHiddenWindow(_translationOverlay);
-        _captureCoordinator = new CaptureCoordinator(
-            _coordinator,
-            _input,
-            () => _settings.Current,
-            () => _lastExternal?.TopLevelHwnd ?? 0,
-            active =>
-            {
-                _captureActive = active;
-                if (active)
-                    _translationRuntime.PauseForCapture();
-                else
-                    _translationRuntime.ResumeAfterCapture();
-                UpdateInputPollingCadence();
-            },
-            (eventName, properties) =>
-                _ = _logger.WriteAsync(eventName, properties),
-            sessionGate: _captureSessionGate,
-            regionSelection: _regionSelection);
-        InitializeBrightness();
+        _features.AttachShell();
         _coordinator.WindowCreated += ApplyToolSettings;
         _settings.Changed += OnSettingsChanged;
         _input.StatusChanged += OnInputStatusChanged;
@@ -308,48 +252,7 @@ internal sealed partial class AppRuntime : IDisposable
                 _input.Status.Reason);
         });
 
-        _hotkeys = new HotkeyService(_settings.Current.Hotkeys);
-        _hotkeys.Pressed += OnHotkeyPressed;
-        if (_hotkeys.EffectiveInitialBindings.TryGetValue(
-                HotkeyAction.RegionCapture,
-                out var captureHotkey))
-        {
-            _panel.SetRegionCaptureHotkey(
-                SettingsViewModel.FormatHotkey(captureHotkey));
-        }
-        foreach (var (action, effective) in _hotkeys.EffectiveInitialBindings)
-        {
-            if (_settings.Current.Hotkeys.TryGetValue(action, out var requested) &&
-                requested != effective)
-            {
-                await _logger.WriteAsync(
-                    "hotkey.initial.fallback",
-                    new Dictionary<string, object?>
-                    {
-                        ["action"] = action.ToString(),
-                        ["requested"] = SettingsViewModel.FormatHotkey(requested),
-                        ["effective"] = SettingsViewModel.FormatHotkey(effective)
-                    });
-                _tray?.ShowWarning(
-                    $"{ProductInfo.Name}快捷键已自动切换",
-                    $"{SettingsViewModel.FormatHotkey(requested)} 已被其他程序占用，" +
-                    $"现使用 {SettingsViewModel.FormatHotkey(effective)}。" +
-                    "也可从悬浮球快捷面板或托盘菜单启动框选截图。");
-            }
-        }
-        foreach (var action in _hotkeys.FailedInitialBindings)
-        {
-            await _logger.WriteAsync(
-                "hotkey.initial.failed",
-                new Dictionary<string, object?>
-                {
-                    ["action"] = action.ToString(),
-                    ["errorCode"] = "HotkeyConflict"
-                });
-            _tray?.ShowWarning(
-                $"{ProductInfo.Name}快捷键不可用",
-                $"{action} 的快捷键被其他程序占用；仍可从悬浮球快捷面板或托盘菜单使用该功能。");
-        }
+        await _features.StartAsync();
 
         _foreground.Start();
         var initial = await _foreground.RefreshAsync(_lifetime.Token);
@@ -368,22 +271,35 @@ internal sealed partial class AppRuntime : IDisposable
         Microsoft.Win32.SystemEvents.UserPreferenceChanged +=
             OnUserPreferenceChanged;
         await _logger.WriteAsync("startup.complete");
-        if (_settings.Current.FloatingBrowser.OpenOnStartup) ShowTool(ToolWindow.AiBrowser);
+        if (_compatibilityService.History.LastReport is not null) _ = RecheckCompatibilityAfterStartupAsync();
+        await _logger.WriteAsync("environment.snapshot",CaptureSupportInfo());
+        _features.Ready();
         _= _desktopSessions.ProcessEnvironmentReadyAsync(GlobalTaskTarget.Id,_lifetime.Token);
     }
 
     public void ShowTool(ToolWindow tool)
+        => ShowTool(tool,true);
+
+    private void ShowTool(ToolWindow tool,bool userInitiated)
     {
+        if (_disposed) return;
+        if (tool == ToolWindow.AiBrowser) _browserOpenWasUserInitiated = userInitiated;
         if (tool == ToolWindow.QuickPanel)
         {
             OpenQuickPanel();
             return;
         }
-        _coordinator?.ShowTool(tool);
-        if (tool == ToolWindow.AiBrowser)
-            _ = EnsureAiShownAsync();
-        else if (tool == ToolWindow.Notes && GetTool<NotesWindow>() is { } notes)
-            _ = notes.ShowAndActivateAsync();
+        var showing=System.Diagnostics.Stopwatch.StartNew();
+        try { _coordinator?.ShowTool(tool);_ = _logger.WriteAsync("window.shown",new Dictionary<string,object?>{["windowType"]=tool.ToString(),["elapsedMs"]=showing.ElapsedMilliseconds}); }
+        catch(Exception error) when(error is DllNotFoundException or BadImageFormatException or System.Runtime.InteropServices.COMException)
+        {
+            _ = _logger.WriteExceptionAsync("window.show.failed",error,tool.ToString());
+            if (userInitiated) _ = ReportEnvironmentFailureAsync(tool == ToolWindow.AiBrowser ? FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.Browser : FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.General,
+                tool == ToolWindow.AiBrowser ? error.GetType().Name : "NativeDependencyMissing");
+            return;
+        }
+        catch(Exception error){_ = _logger.WriteExceptionAsync("window.show.failed",error,tool.ToString());throw;}
+        _features.OnWindowShown(tool, userInitiated);
     }
 
     public void Dispose()
@@ -394,7 +310,6 @@ internal sealed partial class AppRuntime : IDisposable
         try
         {
             _lifetime.Cancel();
-            DisposeAssistant();
             _inputTimer.Stop();
             _overlayTimer.Stop();
             _desktopSessionTimer.Stop();
@@ -406,79 +321,14 @@ internal sealed partial class AppRuntime : IDisposable
             _settings.Changed -= OnSettingsChanged;
             _input.StatusChanged -= OnInputStatusChanged;
             _foreground.Changed -= OnForegroundChanged;
-            _translationOverlay.PauseResumeRequested -=
-                OnToggleSubtitlePauseRequested;
-            _translationOverlay.ReselectRegionRequested -=
-                OnReselectSubtitleRegionRequested;
-            _translationOverlay.StopSubtitleRequested -=
-                OnStopSubtitlesRequested;
-            _translationOverlay.InteractiveOperationDismissed -=
-                _translationRuntime.OnInteractiveOperationDismissed;
-            _translationOverlay.TranslateExtractedTextRequested -= OnTranslateExtractedTextRequested;
-            _translationRuntime.SubtitleStateChanged -=
-                UpdateSubtitleTrayState;
-            _translationRuntime.SubtitleStateChanged -= OnNightSubtitleChanged;
-            _translationRuntime.Dispose();
-            _audioWindow?.Close();
-            _nightMode?.Dispose();
-            _brightnessWindow?.Close();
-            // Saves run without the UI dispatcher, including the last value committed by Close.
-            try { _nightDimmingSave.Wait(TimeSpan.FromSeconds(5)); }
-            catch (AggregateException) { }
-            _brightness.Dispose();
-            _audio.Dispose();
-            try { _steamNetwork.Dispose(); }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
-            { _ = _logger.WriteAsync("network.restore.failed", new Dictionary<string, object?> { ["errorType"] = exception.GetType().Name }); }
-            _translationRegionCapture.Dispose();
-            _selectedTextReader.Dispose();
-            _coordinator?.UnregisterCaptureHiddenWindow(
-                _translationOverlay);
-            if (_translationOverlay.IsLoaded)
-                _translationOverlay.Close();
+            _features.Stop((id, error) =>
+                _logger.WriteExceptionAsync("module.stop.failed", error, id).GetAwaiter().GetResult());
+            DisposeTranslationOverlay();
 
-            var notes = GetTool<NotesWindow>();
-            if (notes is not null)
-            {
-                notes.FlushAsync(CancellationToken.None).GetAwaiter().GetResult();
-                notes.Dispose();
-            }
-            var browser = GetTool<AiBrowserWindow>();
-            if (browser is not null)
-            {
-                browser.DisposeBrowserAsync().AsTask().GetAwaiter().GetResult();
-                browser.Dispose();
-            }
-
-            _captureCoordinator?.Dispose();
-            var regionShutdown = ShutdownRegionSelectionForApplication(
-                _regionSelection,
-                System.Windows.Application.Current?.Dispatcher.CheckAccess() == true);
-            if (!regionShutdown.Drained)
-            {
-                _logger.WriteAsync(
-                    "capture.region.shutdown.undrained",
-                    new Dictionary<string, object?>
-                    {
-                        ["pendingCleanupCount"] =
-                            regionShutdown.PendingCleanupCount
-                    }).GetAwaiter().GetResult();
-            }
-            _captureSessionGate.Dispose();
+            ReleaseCaptureResources();
             _ocr.Dispose();
-            _desktopSessionControl.DisposeAsync()
-                .AsTask().GetAwaiter().GetResult();
-            _desktopAutomationControl.Dispose();
-            _automationActivation.Dispose();
-            _desktopSessions.Dispose();
-            _hyperVConsoleController.Dispose();
-            _desktopSessionBootstrapStore?.Dispose();
-            _desktopStartupLedger.Dispose();
-            _desktopTaskLedger.Dispose();
             _launcherIconExtractor.Dispose();
             _foreground.Dispose();
-            _hotkeys?.Dispose();
-            _hotkeys = null;
             _tray?.Dispose();
             _tray = null;
             _input.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -510,8 +360,12 @@ internal sealed partial class AppRuntime : IDisposable
             : coordinator.ShutdownAsync().GetAwaiter().GetResult();
     }
 
-    private SettingsWindow CreateSettingsWindow() =>
-        new SettingsWindow(
+    private readonly HyperVConsoleController _settingsConsole = new();
+    private readonly HyperVConsoleController _settingsNativeConsole = new();
+
+    private SettingsWindow CreateSettingsWindow()
+    {
+        var window = new SettingsWindow(
             _settings,
             _paths,
             () => _current.IsOwnInteractive ? _lastExternal?.ExePath : _current.ExePath,
@@ -524,61 +378,27 @@ internal sealed partial class AppRuntime : IDisposable
             steamNetwork: _steamNetwork,
             assistantStore: _assistantStore,
             assistantCredentials: _assistantCredentials,
-            openAssistant: OpenAssistant);
-
-    private AiBrowserWindow CreateAiWindow()
-    {
-        var window = new AiBrowserWindow(_paths, PersistSelectedSiteAsync);
-        window.ConfigureFloating(
-            async update =>
+            openAssistant: OpenAssistant,
+            diagnosticLogger: _logger,
+            supportInfo: CaptureSupportInfo,
+            openBrowser: OpenAi,
+            reportEnvironmentFailure: ReportEnvironmentFailureAsync,
+            compatibilityService: _compatibilityService,
+            refreshSharedDrives: async (id, token) =>
             {
-                var result = await _settings.UpdateAsync(current => current with { FloatingBrowser = update(current.FloatingBrowser) }, _lifetime.Token);
-                if (!result.Success) throw new IOException("浏览器窗口设置未保存。");
-            },
-            async (title, uri) =>
-            {
-                var result = await _settings.UpdateAsync(current =>
-                {
-                    if (current.BrowserSites.Any(site => site.Url == uri)) return current;
-                    var name = string.IsNullOrWhiteSpace(title) ? uri.Host : title;
-                    name = name[..Math.Min(name.Length, 40)];
-                    return current with { BrowserSites = current.BrowserSites.Append(new BrowserSite(Guid.NewGuid(), name, uri, current.BrowserSites.Count)).ToArray() };
-                }, _lifetime.Token);
-                if (!result.Success) throw new IOException("收藏未保存。");
+                var profile = _settings.Current.DesktopSessions.Environments.FirstOrDefault(item => item.Id == id);
+                if (profile is not null && profile.Backend == DesktopSessionBackendKind.HyperV && Guid.TryParse(profile.BackendProfileId, out var vmId))
+                    await _hyperVConsoleController.RefreshSharingAsync(vmId, DesktopSessionSharing.ActivePaths(profile), token);
             });
-        window.ApplySettings(_settings.Current);
+        window.UseSharedConsoleControllers(_settingsConsole, _settingsNativeConsole, OpenDesktopSettingsFromConsole);
+        _features.AttachSettings(window);
         return window;
     }
 
-    private NotesWindow CreateNotesWindow() => new NotesWindow(_notes);
-
-    private void ApplyToolSettings(Window window)
+    private void OpenDesktopSettingsFromConsole()
     {
-        if (window is AiBrowserWindow browser)
-            browser.ApplySettings(_settings.Current);
-    }
-
-    private async Task EnsureAiShownAsync()
-    {
-        if (GetTool<AiBrowserWindow>() is { } browser)
-        {
-            browser.ApplySettings(_settings.Current);
-            await browser.ShowAndEnsureAsync(_lifetime.Token);
-        }
-    }
-
-    private async Task PersistSelectedSiteAsync(BrowserSite site)
-    {
-        var result = await _settings.UpdateAsync(
-            current => current with { SelectedBrowserSiteId = site.Id },
-            _lifetime.Token);
-        if (!result.Success)
-            await _logger.WriteAsync(
-                "browser.selectSite.failed",
-                new Dictionary<string, object?>
-                {
-                    ["errorCode"] = result.ErrorCode
-                });
+        ShowSettings();
+        GetTool<SettingsWindow>()?.SelectDesktopSessionsPage();
     }
 
     private void OpenQuickPanel()
@@ -611,220 +431,6 @@ internal sealed partial class AppRuntime : IDisposable
 
     private void OpenNotes() => ShowTool(ToolWindow.Notes);
 
-    private void OnTranslateSelectionRequested()
-    {
-        var target = _wheelTranslationTarget ?? SelectTranslationTarget();
-        _wheelTranslationTarget = target;
-        _panel?.HideAnimated();
-        _ = TranslateWheelSelectionAsync(target);
-    }
-
-    private async Task TranslateWheelSelectionAsync(
-        ForegroundSnapshot target)
-    {
-        try
-        {
-            await TranslateSelectionAsync(target, useCapturedTarget: true);
-        }
-        finally
-        {
-            if (_wheelTranslationTarget == target)
-                _wheelTranslationTarget = null;
-        }
-    }
-
-    private async Task TranslateSelectionAsync(
-        ForegroundSnapshot target,
-        bool useCapturedTarget = false)
-    {
-        try
-        {
-            await _translationRuntime.TranslateSelectionAsync(
-                target,
-                _lifetime.Token,
-                useCapturedTarget);
-        }
-        catch (OperationCanceledException) when (
-            _lifetime.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            UpdateSubtitleTrayState();
-        }
-    }
-
-    private void OnTranslateRegionRequested()
-    {
-        _panel?.HideAnimated();
-        _ = TranslateRegionAsync();
-    }
-
-    private async Task TranslateRegionAsync()
-    {
-        try
-        {
-            await _translationRuntime.TranslateRegionAsync(
-                _lifetime.Token);
-        }
-        catch (OperationCanceledException) when (
-            _lifetime.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            UpdateSubtitleTrayState();
-        }
-    }
-
-    private void OnExtractRegionTextRequested()
-    {
-        _panel?.HideAnimated();
-        _ = ExtractRegionTextAsync();
-    }
-
-    private void OpenAudioControls()
-    {
-        if (_popupShutdownInProgress) return;
-        if (_audioWindow is { IsVisible: true }) { _audioWindow.Activate(); return; }
-        var window = new AudioControlWindow(_audio);
-        RememberPopupPosition(window, "audio-panel");
-        _audioWindow = window;
-        _coordinator?.RegisterCaptureHiddenWindow(window);
-        window.Closed += (_, _) =>
-        {
-            _coordinator?.UnregisterCaptureHiddenWindow(window);
-            if (ReferenceEquals(_audioWindow, window)) _audioWindow = null;
-        };
-        window.Show();
-        window.PositionNearCursor();
-    }
-
-    private bool _audioCycling;
-    private async Task CycleAudioGroupAsync(AudioCycleGroup group)
-    {
-        if (_audioCycling) return;
-        _audioCycling = true;
-        try
-        {
-            var snapshot = await _audio.GetSnapshotAsync(_lifetime.Token);
-            var target = FloatDesk.Core.Audio.AudioCycleSelector.ChooseNext(group, snapshot);
-            if (target is null) { _tray?.ShowWarning("播放设备", "组内没有其他可用的播放设备。"); return; }
-            await _audio.SetDefaultDeviceAsync(target, _lifetime.Token);
-            _tray?.ShowWarning("播放设备已切换", snapshot.Devices.First(d => d.Id == target).Name);
-        }
-        catch (OperationCanceledException) { }
-        catch { _tray?.ShowWarning("播放设备", "无法切换播放设备，请检查设备连接后重试。"); }
-        finally { _audioCycling = false; }
-    }
-
-    private void OnTranslateExtractedTextRequested(TranslationRouteHandle operation, string text) =>
-        _ = _translationRuntime.TranslateExtractedTextAsync(operation, text, _lifetime.Token);
-
-    private async Task ExtractRegionTextAsync()
-    {
-        try
-        {
-            await _translationRuntime.ExtractRegionTextAsync(_lifetime.Token);
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            UpdateSubtitleTrayState();
-        }
-    }
-
-    private void OnTranslateSubtitlesRequested()
-    {
-        _panel?.HideAnimated();
-        _ = ToggleSubtitlesAsync();
-    }
-
-    private async Task ToggleSubtitlesAsync()
-    {
-        try
-        {
-            await _translationRuntime.ToggleSubtitlesAsync(
-                _lifetime.Token,
-                selectRegionOnStart: true);
-        }
-        catch (OperationCanceledException) when (
-            _lifetime.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            UpdateSubtitleTrayState();
-        }
-    }
-
-    private void OnToggleSubtitlePauseRequested()
-    {
-        _translationRuntime.ToggleSubtitlePause();
-        UpdateSubtitleTrayState();
-    }
-
-    private void OnReselectSubtitleRegionRequested() =>
-        _ = ReselectSubtitleRegionAsync();
-
-    private async Task ReselectSubtitleRegionAsync()
-    {
-        try
-        {
-            await _translationRuntime.ReselectSubtitleRegionAsync(
-                _lifetime.Token);
-        }
-        catch (OperationCanceledException) when (
-            _lifetime.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            UpdateSubtitleTrayState();
-        }
-    }
-
-    private void OnStopSubtitlesRequested() =>
-        _ = StopSubtitlesAsync();
-
-    private async Task StopSubtitlesAsync()
-    {
-        try
-        {
-            await _translationRuntime.StopSubtitlesAsync();
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        finally
-        {
-            UpdateSubtitleTrayState();
-        }
-    }
-
-    private void UpdateSubtitleTrayState() =>
-        _tray?.UpdateSubtitleSession(
-            _translationRuntime.IsSubtitleRunning,
-            _translationRuntime.IsSubtitlePaused);
-
-    private void ShowSubtitleWarning(string message) =>
-        _tray?.ShowWarning("字幕翻译需要处理", message);
-
-    private ForegroundSnapshot SelectTranslationTarget()
-    {
-        var observed = _foreground.Current;
-        if (observed.TopLevelHwnd != 0 && !observed.IsOwnInteractive)
-            return observed;
-        if (_current.TopLevelHwnd != 0 &&
-            !_current.IsOwnInteractive)
-        {
-            return _current;
-        }
-        return _lastExternal ?? _current;
-    }
-
     private async void OnLaunchRequested(LauncherItem item)
     {
         _panel?.HideAnimated();
@@ -839,83 +445,7 @@ internal sealed partial class AppRuntime : IDisposable
         }
     }
 
-    private void OnHotkeyPressed(HotkeyAction action)
-    {
-        if (HandleBrightnessHotkey(action)) return;
-        switch (action)
-        {
-            case HotkeyAction.Panel:
-                OpenQuickPanel();
-                break;
-            case HotkeyAction.RegionCapture:
-                _ = StartCaptureAsync(CaptureMode.Region);
-                break;
-            case HotkeyAction.WindowCapture:
-                _ = StartCaptureAsync(CaptureMode.ActiveWindow);
-                break;
-            case HotkeyAction.MonitorCapture:
-                _ = StartCaptureAsync(CaptureMode.CurrentMonitor);
-                break;
-            case HotkeyAction.PauseInput:
-                ToggleEmergencyPause();
-                break;
-            case HotkeyAction.AiBrowser:
-                OpenAi();
-                break;
-            case HotkeyAction.Assistant:
-                OpenAssistant();
-                break;
-            case HotkeyAction.ToggleBrowserInteraction:
-                if (GetTool<AiBrowserWindow>() is { IsVisible: true } floatingBrowser) floatingBrowser.ToggleInteraction();
-                break;
-            case HotkeyAction.Notes:
-                OpenNotes();
-                break;
-            case HotkeyAction.TranslateSelection:
-                _ = TranslateSelectionAsync(
-                    SelectTranslationTarget());
-                break;
-            case HotkeyAction.TranslateRegion:
-                _ = TranslateRegionAsync();
-                break;
-            case HotkeyAction.ToggleSubtitles:
-                _ = ToggleSubtitlesAsync();
-                break;
-            case HotkeyAction.ExtractRegionText:
-                _ = ExtractRegionTextAsync();
-                break;
-        }
-    }
-
-    private void ToggleManualEnglish()
-    {
-        _manualEnglish = !_manualEnglish;
-        _ = _logger.WriteAsync(
-            "input.manual.toggle",
-            new Dictionary<string, object?>
-            {
-                ["enabled"] = _manualEnglish,
-                ["foregroundHwnd"] = _current.TopLevelHwnd.ToInt64(),
-                ["foregroundPid"] = _current.ProcessId,
-                ["foregroundPath"] = _current.ExePath,
-                ["foregroundOwn"] = _current.IsOwnInteractive,
-                ["lastExternalHwnd"] = _lastExternal?.TopLevelHwnd.ToInt64(),
-                ["lastExternalPid"] = _lastExternal?.ProcessId,
-                ["lastExternalPath"] = _lastExternal?.ExePath
-            });
-        _ = ReEvaluateCurrentAsync();
-    }
-
-    private void ToggleEmergencyPause()
-    {
-        _emergencyPaused = !_emergencyPaused;
-        _translationRuntime.SetEmergencyPaused(_emergencyPaused);
-        _panel?.Apply(
-            _settings.Current,
-            _manualEnglish,
-            _emergencyPaused ? "紧急暂停已开启" : _input.Status.Reason);
-        _ = ReEvaluateCurrentAsync();
-    }
+    private void OnHotkeyPressed(HotkeyAction action) => _features.TryInvoke(action);
 
     private void ToggleOrbVisibility()
     {
@@ -1025,84 +555,6 @@ internal sealed partial class AppRuntime : IDisposable
             });
     }
 
-    private async Task PollInputAsync()
-    {
-        if (_inputPollInProgress)
-            return;
-        _inputPollInProgress = true;
-        try
-        {
-            if (_disposed || _captureActive || _sessionLocked)
-            {
-                UpdateInputPollingCadence();
-                return;
-            }
-            var rules = _settings.Current.InputLock.Rules;
-            var decision = InputPolicy.Decide(
-                _current,
-                new InputContext(
-                    _sessionLocked,
-                    _emergencyPaused,
-                    _captureActive,
-                    _manualEnglish,
-                    _settings.Current.InputLock.AutoEnabled),
-                rules);
-            if (decision.Action != InputAction.LockEnglish &&
-                !_input.HasPendingRestore)
-                return;
-            var refreshed = await _foreground.RefreshAsync(_lifetime.Token);
-            await ProcessForegroundAsync(refreshed, _lifetime.Token, debounce: false);
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception)
-        {
-            await _logger.WriteAsync(
-                "input.poll.failed",
-                new Dictionary<string, object?>
-                {
-                    ["type"] = exception.GetType().Name
-                });
-        }
-        finally
-        {
-            _inputPollInProgress = false;
-        }
-    }
-
-    private void OnInputStatusChanged(InputStatus status)
-    {
-        _ = _logger.WriteAsync(
-            "input.status",
-            new Dictionary<string, object?>
-            {
-                ["state"] = status.State.ToString(),
-                ["epoch"] = status.Epoch,
-                ["reason"] = status.Reason,
-                ["active"] = _input.IsActive,
-                ["pendingRestore"] = _input.HasPendingRestore
-            });
-        _ = System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-        {
-            if (_panel is null)
-                return;
-            _panel.UpdateInputStatus(
-                _manualEnglish,
-                _emergencyPaused ? "紧急暂停已开启" : status.Reason);
-            UpdateInputPollingCadence();
-        });
-    }
-
-    private void UpdateInputPollingCadence()
-    {
-        var interval = _input.IsActive && !_captureActive && !_sessionLocked
-            ? TimeSpan.FromMilliseconds(50)
-            : TimeSpan.FromMilliseconds(250);
-        if (_inputTimer.Interval != interval)
-            _inputTimer.Interval = interval;
-    }
-
     private void ApplyOverlay(ForegroundSnapshot snapshot)
     {
         if (_orb is null || _disposed)
@@ -1130,49 +582,16 @@ internal sealed partial class AppRuntime : IDisposable
 
     private void ApplySettings(AppSettings settings)
     {
-        if (_steamNetwork.IsRunning && _steamNetwork.ActiveSettings is { } network &&
-            (network with { ShowInWheel = settings.SteamNetwork.ShowInWheel }) != settings.SteamNetwork)
-        {
-            _ = StopSteamNetworkForSettingsAsync();
-        }
-        ThemeService.Apply(settings.General.Theme);
+        ThemeService.Apply(settings.General.Theme, settings.General.UiStyle);
         ThemeService.ApplyCustomBackground(settings, _paths.Assets);
-        ApplyAssistantSettings(settings);
-        _nightMode?.SetDimmingPercent(_nightDimmingPreference?.Resolve() ?? settings.Brightness.NightDimmingPercent);
         _orb?.ApplySettings(settings);
         KeepOrbOnCurrentMonitor();
-        _translationRuntime.ApplySettings(settings);
         _launcherIconCache.ScheduleMaintenance(settings.Launchers);
         _panel?.Apply(
             settings,
             _manualEnglish,
             _emergencyPaused ? "紧急暂停已开启" : _input.Status.Reason);
-        if (GetTool<AiBrowserWindow>() is { } browser)
-            browser.ApplySettings(settings);
-        if (_hotkeys is not null)
-        {
-            foreach (var action in Enum.GetValues<HotkeyAction>().Where(a => a >= HotkeyAction.BrightnessPanel && !settings.Hotkeys.ContainsKey(a)))
-                _hotkeys.Unbind(action);
-            foreach (var (action, chord) in settings.Hotkeys)
-            {
-                var result = _hotkeys.Rebind(action, chord);
-                if (!result.Success)
-                {
-                    MessageBox.Show(
-                        $"{action} 快捷键未更新：{result.Message}。原绑定已保留。",
-                        $"{ProductInfo.Name}快捷键",
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Warning);
-                    _ = _logger.WriteAsync(
-                        "hotkey.rebind.failed",
-                        new Dictionary<string, object?>
-                        {
-                            ["action"] = action.ToString(),
-                            ["errorCode"] = result.ErrorCode
-                        });
-                }
-            }
-        }
+        _features.Apply(settings);
     }
 
     private void OnOrbPositionChanged(PixelRect bounds)
@@ -1309,8 +728,20 @@ internal sealed partial class AppRuntime : IDisposable
         {
             if (_disposed)
                 return;
-            ThemeService.Apply(_settings.Current.General.Theme);
-            ThemeService.ApplyCustomBackground(_settings.Current, _paths.Assets);
+            var current = _settings.Current;
+            var app = System.Windows.Application.Current;
+            var wasEndfield = app.TryFindResource("IsEndfieldStyle") is true;
+            var previousSurface = (app.TryFindResource("SurfaceBrush") as System.Windows.Media.SolidColorBrush)?.Color;
+            ThemeService.Apply(current.General.Theme, current.General.UiStyle);
+            ThemeService.ApplyCustomBackground(current, _paths.Assets);
+            var isEndfield = app.TryFindResource("IsEndfieldStyle") is true;
+            var nextSurface = (app.TryFindResource("SurfaceBrush") as System.Windows.Media.SolidColorBrush)?.Color;
+            if (wasEndfield != isEndfield || (isEndfield && previousSurface != nextSurface))
+            {
+                _orb?.ApplySettings(current);
+                KeepOrbOnCurrentMonitor();
+                _panel?.Apply(current, _manualEnglish, _emergencyPaused ? "紧急暂停已开启" : _input.Status.Reason);
+            }
             if (GetTool<AiBrowserWindow>() is { } browser)
                 browser.ApplySettings(_settings.Current);
             GetTool<AssistantWindow>()?.ApplySettings(_settings.Current);
@@ -1359,36 +790,6 @@ internal sealed partial class AppRuntime : IDisposable
             (int)Math.Round(window.Top),
             Math.Max(1, (int)Math.Round(window.ActualWidth)),
             Math.Max(1, (int)Math.Round(window.ActualHeight)));
-    }
-
-    private async Task StartCaptureAsync(CaptureMode mode)
-    {
-        if (_captureCoordinator is null)
-            return;
-        var capturePaused =
-            await _translationRuntime.PauseForCaptureAsync();
-        try
-        {
-            _panel?.PrepareForScreenCapture();
-            var result = await _captureCoordinator.StartAsync(
-                mode,
-                _lifetime.Token);
-            if (!result.Success &&
-                result.ErrorCode is not ("CaptureCancelled" or "CaptureBusy"))
-            {
-                MessageBox.Show(
-                    result.Message ?? "截图失败。",
-                    $"{ProductInfo.Name}截图",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning);
-            }
-            ApplyOverlay(_foreground.Current);
-        }
-        finally
-        {
-            if (capturePaused)
-                _translationRuntime.ResumeAfterCapture();
-        }
     }
 
     private static ForegroundSnapshot EmptySnapshot() =>

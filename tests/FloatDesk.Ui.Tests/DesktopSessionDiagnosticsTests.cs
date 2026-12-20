@@ -123,6 +123,101 @@ public sealed class DesktopSessionDiagnosticsTests : IDisposable
         Assert.Contains("来宾 Agent", hyperV.Detail, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ChildSessionRowSaysWhenTheSystemNeverAllowedChildSessions()
+    {
+        var diagnostics = new DesktopSessionDiagnostics(_root);
+
+        var items = diagnostics.Inspect(
+            AppSettings.CreateDefault().DesktopSessions,
+            runtimeAvailable: true,
+            hyperVStatus: null,
+            childSessions: new StubChildSessions
+            {
+                Supports = true,
+                Enabled = false
+            });
+
+        var row = Assert.Single(items, item => item.Name == "Windows 子会话");
+        Assert.Equal("需启用", row.State);
+        Assert.Contains("重启", row.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ChildSessionRowShowsTheRefusalInsteadOfOnlyTheLaunchFailure()
+    {
+        var diagnostics = new DesktopSessionDiagnostics(_root);
+
+        var items = diagnostics.Inspect(
+            AppSettings.CreateDefault().DesktopSessions,
+            runtimeAvailable: true,
+            hyperVStatus: null,
+            childSessions: new StubChildSessions
+            {
+                Supports = true,
+                Enabled = true,
+                QueryError = ChildSessionQueryFailure.ErrorAccessDenied
+            });
+
+        var row = Assert.Single(items, item => item.Name == "Windows 子会话");
+        Assert.Equal("查询被拒绝", row.State);
+        Assert.Contains("管理员", row.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ChildSessionRowReportsASystemWithoutTheWtsApi()
+    {
+        var diagnostics = new DesktopSessionDiagnostics(_root);
+
+        var items = diagnostics.Inspect(
+            AppSettings.CreateDefault().DesktopSessions,
+            runtimeAvailable: true,
+            hyperVStatus: null,
+            childSessions: new StubChildSessions { Supports = false });
+
+        var row = Assert.Single(items, item => item.Name == "Windows 子会话");
+        Assert.Equal("不支持", row.State);
+        Assert.Contains("Windows 10", row.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ChildSessionRowIsHonestWhenNothingWasChecked()
+    {
+        var diagnostics = new DesktopSessionDiagnostics(_root);
+
+        var items = diagnostics.Inspect(
+            AppSettings.CreateDefault().DesktopSessions,
+            runtimeAvailable: true);
+
+        var row = Assert.Single(items, item => item.Name == "Windows 子会话");
+        Assert.Equal("未检查", row.State);
+    }
+
+    private sealed class StubChildSessions : IChildSessionNative
+    {
+        public bool Supports { get; init; } = true;
+        public bool Enabled { get; init; }
+        public int QueryError { get; init; }
+        public bool SupportsChildSessions => Supports;
+        public int LastChildSessionQueryError => QueryError;
+
+        public bool TryGetEnabled(out bool enabled)
+        {
+            enabled = Enabled;
+            return Supports;
+        }
+
+        public bool TrySetEnabled(bool enabled) => Supports;
+
+        public bool TryGetChildSessionId(out uint sessionId)
+        {
+            sessionId = uint.MaxValue;
+            return false;
+        }
+
+        public bool TryLogoffSession(uint sessionId) => false;
+    }
+
     private void CreateTool(string folder, string file)
     {
         var directory = Path.Combine(

@@ -7,6 +7,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\YueYuOrb.ico</ApplicationIcon>
     <AssemblyName>YueYuOrb</AssemblyName>
     <RootNamespace>FloatDesk.App</RootNamespace>
     <AssemblyTitle>月语悬浮球</AssemblyTitle>
@@ -19,6 +20,9 @@
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Assets\YueYuOrb.ico" LogicalName="YueYuOrb.ico" />
+    <Content Include="../FloatDesk.Assistant.Web/dist/**/*" Link="AssistantWeb/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../FloatDesk.Assistant.Web/UPSTREAM.txt" Link="AssistantWeb/UPSTREAM.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../docs/desktop-automation-guide.md" Link="docs/desktop-automation-guide.md" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../FloatDesk.Core/FloatDesk.Core.csproj" />
     <ProjectReference Include="../FloatDesk.Infrastructure/FloatDesk.Infrastructure.csproj" />
@@ -27,4 +31,13 @@
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Web.WebView2" />
   </ItemGroup>
+  <Target Name="ExcludeUnneededAgentLaunchFiles" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <!-- The main app uses the agent DLL as a reference. The real executable is published separately. -->
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+          Condition="'%(ResolvedFileToPublish.RelativePath)' == 'YueYuOrb.SessionAgent.exe'
+                  Or '%(ResolvedFileToPublish.RelativePath)' == 'YueYuOrb.SessionAgent.deps.json'
+                  Or '%(ResolvedFileToPublish.RelativePath)' == 'YueYuOrb.SessionAgent.runtimeconfig.json'" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -12,6 +12,9 @@ public sealed class RdpChildSessionLauncher : IChildSessionLauncher
     private const uint NoChildSession = uint.MaxValue;
     private static readonly TimeSpan ChildSessionStartTimeout =
         TimeSpan.FromSeconds(30);
+    /// <summary>How long the existence probe may keep failing before the start is declared broken.</summary>
+    private static readonly TimeSpan ChildSessionQueryGrace =
+        TimeSpan.FromSeconds(3);
 
     private readonly IChildSessionNative _native;
     private readonly IRdpControlFactory _controlFactory;
@@ -57,7 +60,21 @@ public sealed class RdpChildSessionLauncher : IChildSessionLauncher
         if (TryGetChildSessionId(out var existingSessionId))
         {
             throw new InvalidOperationException(
-                $"Child session {existingSessionId} already exists and is not owned by this launcher.");
+                $"系统里已存在子会话 {existingSessionId}，且不属于本次启动，可能是上一次未清理干净的会话。" +
+                "请在设置 → 桌面分身里先清理遗留会话，或注销该会话后重试。");
+        }
+        if (_native.LastChildSessionQueryError is not 0)
+        {
+            throw new DesktopSessionOperationException("ChildSessionQueryFailed","ExistenceQuery",
+                ChildSessionQueryFailure.ForRefusal(_native.LastChildSessionQueryError),_native.LastChildSessionQueryError);
+        }
+
+        // Missing service must fail before Windows creates a child session,
+        // otherwise a fresh installation can leave an unowned orphan behind.
+        if(_agentBootstrapper is ServiceStartingSessionBroker)
+        {
+            await LocalSessionBrokerLifecycle.VerifyInstalledPayloadAsync(cancellationToken).ConfigureAwait(false);
+            await LocalSessionBrokerLifecycle.SetRunningAsync(true).ConfigureAwait(false);
         }
 
         var dispatcher = System.Windows.Application.Current?.Dispatcher ??
@@ -168,7 +185,7 @@ public sealed class RdpChildSessionLauncher : IChildSessionLauncher
     {
         var view = GetView(handle);
         await view.DisconnectAsync(cancellationToken).ConfigureAwait(false);
-        _views.TryRemove(handle.WindowsSessionId, out _);
+        RemoveView(view);
     }
 
     private RdpSessionView CreateView(EnvironmentProfile profile)
@@ -182,8 +199,11 @@ public sealed class RdpChildSessionLauncher : IChildSessionLauncher
             window.SaveResolutionAsync = (width, height) => _saveResolution(profile.Id, width, height);
         if (_stopEnvironment is not null)
             window.StopSessionAsync = () => _stopEnvironment(profile.Id);
-        return new RdpSessionView(window, host, window.Dispatcher);
+        return new RdpSessionView(window, host, window.Dispatcher, RemoveView);
     }
+
+    private void RemoveView(RdpSessionView view) =>
+        _views.TryRemove(new KeyValuePair<uint, RdpSessionView>(view.SessionId, view));
 
     private async Task<uint> WaitForChildSessionAsync(
         uint parentSessionId,
@@ -194,17 +214,46 @@ public sealed class RdpChildSessionLauncher : IChildSessionLauncher
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             timeout.Token);
-        while (true)
+        // A probe that cannot answer for a moment is normal right after the connection is made, so the
+        // loop keeps asking. One that cannot answer at all is a machine problem, and saying so beats
+        // spinning until the thirty second timeout and reporting "启动超时".
+        DateTimeOffset? firstRefusal = null;
+        try
         {
-            linked.Token.ThrowIfCancellationRequested();
-            if (TryGetChildSessionId(out var sessionId) &&
-                sessionId != parentSessionId)
+            while (true)
             {
-                return sessionId;
-            }
+                linked.Token.ThrowIfCancellationRequested();
+                if (TryGetChildSessionId(out var sessionId) &&
+                    sessionId != parentSessionId)
+                {
+                    return sessionId;
+                }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(100), linked.Token)
-                .ConfigureAwait(false);
+                var refusal = _native.LastChildSessionQueryError;
+                if (refusal is 0)
+                {
+                    firstRefusal = null;
+                }
+                else
+                {
+                    firstRefusal ??= DateTimeOffset.UtcNow;
+                    if (DateTimeOffset.UtcNow - firstRefusal.Value > ChildSessionQueryGrace)
+                        throw new DesktopSessionOperationException("ChildSessionQueryFailed","WaitForChild",ChildSessionQueryFailure.ForWait(refusal),refusal);
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(100), linked.Token)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (
+            timeout.IsCancellationRequested &&
+            !cancellationToken.IsCancellationRequested)
+        {
+            // The wait ran out, not the user: "A task was canceled." is not something a user can act on.
+            throw new TimeoutException(
+                $"等待系统创建子会话超时（{ChildSessionStartTimeout.TotalSeconds:0} 秒）。" +
+                "请确认系统已启用「Windows 子会话」并重启过电脑，且远程桌面没有被组策略禁用；" +
+                "已留在系统里的旧子会话也会让新的启动失败，可先在设置 → 桌面分身里清理。");
         }
     }
 
@@ -235,7 +284,8 @@ public sealed class RdpChildSessionLauncher : IChildSessionLauncher
     private sealed class RdpSessionView(
         DesktopSessionWindow window,
         RdpChildSessionHost host,
-        Dispatcher dispatcher) : IChildSessionConnection
+        Dispatcher dispatcher,
+        Action<RdpSessionView> removeView) : IChildSessionConnection
     {
         private int _disconnectStarted;
         private int _disposed;
@@ -272,12 +322,11 @@ public sealed class RdpChildSessionLauncher : IChildSessionLauncher
         public async Task DisconnectAsync(
             CancellationToken cancellationToken)
         {
-            if (Interlocked.Exchange(ref _disconnectStarted, 1) != 0)
-                return;
-
             await dispatcher.InvokeAsync(
                 () =>
                 {
+                    if (Interlocked.Exchange(ref _disconnectStarted, 1) != 0)
+                        return;
                     try
                     {
                         host.Disconnect();
@@ -304,14 +353,18 @@ public sealed class RdpChildSessionLauncher : IChildSessionLauncher
             }
             finally
             {
-                await dispatcher.InvokeAsync(
-                    () =>
-                    {
-                        window.AllowClose();
-                        window.Close();
-                        host.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                    },
-                    DispatcherPriority.Normal).Task.ConfigureAwait(false);
+                try
+                {
+                    await dispatcher.InvokeAsync(
+                        () =>
+                        {
+                            window.AllowClose();
+                            try { window.Close(); }
+                            finally { host.DisposeAsync().GetAwaiter().GetResult(); }
+                        },
+                        DispatcherPriority.Normal).Task.ConfigureAwait(false);
+                }
+                finally { removeView(this); }
             }
         }
     }

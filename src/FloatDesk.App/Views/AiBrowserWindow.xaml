@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:views="clr-namespace:FloatDesk.App.Views"
         Width="680" Height="760" MinWidth="400" MinHeight="300"
         ShowActivated="False" WindowStyle="None" AllowsTransparency="True"
         ResizeMode="CanResize" WindowStartupLocation="CenterScreen" ShowInTaskbar="True"
@@ -9,7 +10,7 @@
         Title="月语悬浮浏览器">
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="0"
-                            CornerRadius="16" UseAeroCaptionButtons="False" />
+                            CornerRadius="{DynamicResource ToolWindowChromeCornerRadius}" UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
     <Window.Resources>
         <ResourceDictionary>
@@ -17,6 +18,65 @@
                 <ResourceDictionary Source="/YueYuOrb;component/Resources/SettingsWindowResources.xaml" />
                 <ResourceDictionary Source="/YueYuOrb;component/Resources/BrightnessControlResources.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <ControlTemplate x:Key="EndfieldBrowserIconTemplate" TargetType="Button">
+                <Border x:Name="IconSurface" CornerRadius="4" Background="Transparent">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="IconSurface" Property="Background" Value="{DynamicResource SettingsHoverBrush}" />
+                        <Setter Property="Foreground" Value="{DynamicResource SettingsInkBrush}" />
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="IconSurface" Property="Background" Value="{DynamicResource SettingsPressedBrush}" />
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+            <Style x:Key="EndfieldBrowserVisibleStyle" TargetType="FrameworkElement">
+                <Setter Property="Visibility" Value="Collapsed" />
+                <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                <Style.Triggers>
+                    <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                        <Setter Property="Visibility" Value="Visible" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+            <Style x:Key="BrowserChromeGroupStyle" TargetType="Border">
+                <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Style.Triggers>
+                    <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                        <Setter Property="CornerRadius" Value="4" />
+                        <Setter Property="BorderThickness" Value="1" />
+                        <Setter Property="BorderBrush" Value="{DynamicResource SettingsLineBrush}" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+            <Style x:Key="BrowserAddressGroupStyle" TargetType="Border" BasedOn="{StaticResource BrowserChromeGroupStyle}">
+                <Style.Triggers>
+                    <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                        <Setter Property="Background" Value="{DynamicResource SettingsFieldBrush}" />
+                        <Setter Property="Margin" Value="0,0,4,0" />
+                    </Trigger>
+                    <MultiTrigger>
+                        <MultiTrigger.Conditions>
+                            <Condition Property="views:GlassWindowFrame.IsEndfield" Value="True" />
+                            <Condition Property="IsKeyboardFocusWithin" Value="True" />
+                        </MultiTrigger.Conditions>
+                        <Setter Property="BorderBrush" Value="{DynamicResource EndfieldAccentBarBrush}" />
+                    </MultiTrigger>
+                </Style.Triggers>
+            </Style>
+            <Style x:Key="BrowserAddressInputStyle" TargetType="TextBox" BasedOn="{StaticResource CompactAddressBoxStyle}">
+                <Setter Property="MinWidth" Value="56" />
+                <Style.Triggers>
+                    <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                        <Setter Property="MinWidth" Value="24" />
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="BorderThickness" Value="0" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
             <Style x:Key="BrowserIconButton" TargetType="Button" BasedOn="{StaticResource ToolbarIconButtonStyle}">
                 <Setter Property="Width" Value="26" /><Setter Property="Height" Value="28" />
                 <Setter Property="MinWidth" Value="0" /><Setter Property="MinHeight" Value="0" />
@@ -25,24 +85,31 @@
                 <Setter Property="ToolTipService.InitialShowDelay" Value="500" />
                 <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
                 <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
+                <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                <Style.Triggers>
+                    <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                        <Setter Property="Template" Value="{StaticResource EndfieldBrowserIconTemplate}" />
+                        <Setter Property="Width" Value="24" />
+                        <Setter Property="Height" Value="26" />
+                        <Setter Property="FocusVisualStyle" Value="{StaticResource EndfieldKeyboardFocusVisualStyle}" />
+                        <Setter Property="Foreground" Value="{DynamicResource SettingsMutedBrush}" />
+                    </Trigger>
+                </Style.Triggers>
             </Style>
-            <Style x:Key="BrowserCaptionButton" TargetType="Button" BasedOn="{StaticResource CaptionButtonStyle}">
-                <Setter Property="Width" Value="26" /><Setter Property="Height" Value="30" />
-                <Setter Property="MinWidth" Value="0" /><Setter Property="MinHeight" Value="0" /><Setter Property="Padding" Value="0" />
-                <Setter Property="FontFamily" Value="{StaticResource SettingsIconFont}" /><Setter Property="FontSize" Value="12" />
-                <Setter Property="ToolTipService.InitialShowDelay" Value="500" />
-                <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
-                <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
-            </Style>
-            <Style x:Key="BrowserCloseButton" TargetType="Button" BasedOn="{StaticResource CloseCaptionButtonStyle}">
-                <Setter Property="Width" Value="26" /><Setter Property="Height" Value="30" />
-                <Setter Property="MinWidth" Value="0" /><Setter Property="MinHeight" Value="0" /><Setter Property="Padding" Value="0" />
-                <Setter Property="FontFamily" Value="{StaticResource SettingsIconFont}" /><Setter Property="FontSize" Value="12" />
-                <Setter Property="ToolTip" Value="关闭浏览器" />
-                <Setter Property="AutomationProperties.Name" Value="关闭浏览器" />
-                <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <Style x:Key="BrowserPinButtonStyle" TargetType="Button" BasedOn="{StaticResource BrowserIconButton}">
+                <Style.Triggers>
+                    <MultiDataTrigger>
+                        <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding Path=(views:GlassWindowFrame.IsEndfield), RelativeSource={RelativeSource Self}}" Value="True" />
+                            <Condition Binding="{Binding ShowActivated, RelativeSource={RelativeSource AncestorType=Window}}" Value="False" />
+                        </MultiDataTrigger.Conditions>
+                        <Setter Property="Template" Value="{StaticResource EndfieldActiveToolButtonTemplate}" />
+                        <Setter Property="Foreground" Value="{DynamicResource SettingsInkBrush}" />
+                    </MultiDataTrigger>
+                </Style.Triggers>
             </Style>
             <Style x:Key="BrowserBookmarkItem" TargetType="ListBoxItem">
+                <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
                 <Setter Property="Padding" Value="10,8" /><Setter Property="Margin" Value="0,2" />
                 <Setter Property="Foreground" Value="{DynamicResource SettingsInkBrush}" />
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -52,6 +119,9 @@
                             <ContentPresenter />
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                                <Setter TargetName="Surface" Property="CornerRadius" Value="4" />
+                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource SettingsAccentSoftBrush}" /></Trigger>
                             <Trigger Property="IsSelected" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource SettingsAccentSoftBrush}" /></Trigger>
                         </ControlTemplate.Triggers>
@@ -61,67 +131,227 @@
         </ResourceDictionary>
     </Window.Resources>
     <Border Style="{StaticResource ToolWindowShellStyle}">
-        <Grid Background="{DynamicResource ToolWindowContentBrush}">
-            <Grid.RowDefinitions><RowDefinition Height="40" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-            <Grid x:Name="AiTitleBar" Grid.Row="0" Background="{DynamicResource ToolWindowTitleBarBrush}"
-                  Margin="7,0,4,0" MouseLeftButtonDown="OnTitleBarMouseLeftButtonDown">
+        <Grid Style="{StaticResource ToolWindowContentGridStyle}" Background="{DynamicResource BrowserWindowBackgroundBrush}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="40" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid x:Name="AiTitleBar" Grid.Row="0" Style="{StaticResource ToolWindowTitleSurfaceStyle}"
+                  Margin="7,0,0,0" MouseLeftButtonDown="OnTitleBarMouseLeftButtonDown">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,5,0" ToolTip="悬浮浏览器 · 拖动此处移动窗口">
-                    <Border Width="18" Height="18" CornerRadius="6" Background="{DynamicResource SettingsAccentBrush}">
-                        <TextBlock Text="月" FontSize="9" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,5,0" Style="{StaticResource InactiveCaptionStyle}" ToolTip="悬浮浏览器 · 拖动此处移动窗口">
+                    <Image Width="22" Height="22" Style="{StaticResource BrandLogoImageStyle}" />
+                    <Border Style="{StaticResource EndfieldAccentBarStyle}" Margin="5,0,0,0" />
                     <TextBlock x:Name="BrowserCaption" Text="悬浮浏览器" FontSize="11" FontWeight="SemiBold"
                                Margin="5,0,3,0" VerticalAlignment="Center" Foreground="{DynamicResource SettingsInkBrush}" />
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="&#xE72B;" ToolTip="后退" Click="OnBackClick" Style="{StaticResource BrowserIconButton}" />
-                    <Button Content="&#xE72A;" ToolTip="前进" Click="OnForwardClick" Style="{StaticResource BrowserIconButton}" />
-                    <Button Content="&#xE72C;" ToolTip="刷新网页" Click="OnRefreshClick" Style="{StaticResource BrowserIconButton}" />
-                </StackPanel>
-                <TextBox x:Name="BrowserAddressInput" Grid.Column="2" MinWidth="56" Height="28" MinHeight="0"
-                         FontSize="11" Padding="6,3" Margin="4,0" VerticalAlignment="Center" VerticalContentAlignment="Center"
-                         Style="{StaticResource SettingsTextBoxStyle}" KeyDown="OnBrowserAddressKeyDown"
-                         ToolTip="输入 HTTPS 网址，按 Enter 打开"
-                         AutomationProperties.Name="网页地址" shell:WindowChrome.IsHitTestVisibleInChrome="True" />
-                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="PinButton" Content="&#xE7C9;" ToolTip="切换穿透/交互" Click="OnPinClick" Style="{StaticResource BrowserIconButton}" />
-                    <Button Content="&#xE774;" ToolTip="在系统浏览器中打开" Click="OnExternalClick" Style="{StaticResource BrowserIconButton}" />
-                    <Button x:Name="BookmarkButton" Content="&#xE734;" ToolTip="收藏当前网页" Click="OnBookmarkClick" Style="{StaticResource BrowserIconButton}" />
-                    <Button x:Name="BrowserAppearanceButton" Content="&#xE790;" ToolTip="透明度与网页缩放" Click="OnBrowserAppearanceClick" Style="{StaticResource BrowserIconButton}" />
-                </StackPanel>
-                <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center" Margin="3,0,0,0">
-                    <Button x:Name="AiMinimizeButton" Content="&#xE921;" ToolTip="最小化浏览器" Click="OnMinimizeClick" Style="{StaticResource BrowserCaptionButton}" />
-                    <Button x:Name="BrowserBookmarksButton" ToolTip="收藏与书签" Click="OnBrowserBookmarksClick" Style="{StaticResource BrowserCaptionButton}">
+                <Border x:Name="BrowserAddressGroup" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource BrowserAddressGroupStyle}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="&#xE72B;" ToolTip="后退" Click="OnBackClick" Style="{StaticResource BrowserIconButton}" />
+                            <Button Content="&#xE72A;" ToolTip="前进" Click="OnForwardClick" Style="{StaticResource BrowserIconButton}" />
+                            <Button Content="&#xE72C;" ToolTip="刷新网页" Click="OnRefreshClick" Style="{StaticResource BrowserIconButton}" />
+                        </StackPanel>
+                        <Border x:Name="BrowserProtocolBadge" Grid.Column="1" Margin="4,0,0,0"
+                                VerticalAlignment="Center" CornerRadius="2" BorderThickness="1" IsHitTestVisible="False">
+                            <Border.Style>
+                                <Style TargetType="Border" BasedOn="{StaticResource EndfieldBrowserVisibleStyle}">
+                                    <Setter Property="BorderBrush" Value="{DynamicResource EndfieldProtocolBrush}" />
+                                    <Setter Property="Background" Value="{DynamicResource SettingsCardBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=BrowserProtocolText}" Value="SYNC">
+                                            <Setter Property="Background" Value="{DynamicResource EndfieldAccentBarBrush}" />
+                                            <Setter Property="BorderBrush" Value="{DynamicResource EndfieldAccentBarBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <Grid>
+                                <Border Background="{DynamicResource EndfieldProtocolBrush}" Opacity="0.1">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=BrowserProtocolText}" Value="SYNC">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                </Border>
+                                <TextBlock x:Name="BrowserProtocolText" Text="HTTPS" FontFamily="Consolas, Cascadia Mono"
+                                           FontSize="10" FontWeight="SemiBold" MinWidth="27" Margin="3,1" TextAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource EndfieldProtocolBrush}" />
+                                            <Style.Triggers>
+                                                <Trigger Property="Text" Value="SYNC">
+                                                    <Setter Property="Foreground" Value="{DynamicResource EndfieldPrimaryButtonHoverInkBrush}" />
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                        </Border>
+                        <TextBox x:Name="BrowserAddressInput" Grid.Column="2" Height="28" MinHeight="0"
+                                 FontSize="11" Padding="6,3" Margin="4,0" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                                 Style="{StaticResource BrowserAddressInputStyle}" KeyDown="OnBrowserAddressKeyDown"
+                                 ToolTip="输入 HTTPS 网址，按 Enter 打开"
+                                 AutomationProperties.Name="网页地址" shell:WindowChrome.IsHitTestVisibleInChrome="True" />
+                        <Border x:Name="BrowserScanBar" Grid.ColumnSpan="3" Height="2" VerticalAlignment="Bottom"
+                                IsHitTestVisible="False" Background="{DynamicResource EndfieldProtocolBrush}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                                    <Style.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding Path=(views:GlassWindowFrame.IsEndfield), RelativeSource={RelativeSource Self}}" Value="True" />
+                                                <Condition Binding="{Binding Text, ElementName=BrowserProtocolText}" Value="SYNC" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <Border Background="{DynamicResource EndfieldAccentBarBrush}">
+                                <Border.OpacityMask>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                        <GradientStop Color="Transparent" Offset="0" />
+                                        <GradientStop Color="White" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Border.OpacityMask>
+                            </Border>
+                        </Border>
+                    </Grid>
+                </Border>
+                <Border Grid.Column="3" Style="{StaticResource BrowserChromeGroupStyle}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="PinButton" Content="&#xE7C9;" ToolTip="切换穿透/交互" Click="OnPinClick" Style="{StaticResource BrowserPinButtonStyle}" />
+                        <Button Content="&#xE774;" ToolTip="在系统浏览器中打开" Click="OnExternalClick" Style="{StaticResource BrowserIconButton}" />
+                        <Button x:Name="BookmarkButton" Content="&#xE734;" ToolTip="收藏当前网页" Click="OnBookmarkClick" Style="{StaticResource BrowserIconButton}" />
+                        <Button x:Name="BrowserAppearanceButton" Content="&#xE790;" ToolTip="透明度与网页缩放" Click="OnBrowserAppearanceClick" Style="{StaticResource BrowserIconButton}" />
+                        <Border Width="1" Height="14" Margin="6,0,1,0" Background="{DynamicResource SettingsLineBrush}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                                    <Style.Triggers>
+                                        <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                        </Border>
+                    </StackPanel>
+                </Border>
+                <StackPanel Grid.Column="4" Style="{StaticResource CaptionButtonGroupStyle}">
+                    <Button x:Name="AiMinimizeButton" ToolTip="最小化浏览器" AutomationProperties.Name="最小化浏览器" Click="OnMinimizeClick" Style="{StaticResource CaptionButtonStyle}">
+                        <Path Style="{StaticResource MinimizeCaptionPathStyle}" />
+                    </Button>
+                    <Button x:Name="BrowserBookmarksButton" ToolTip="收藏与书签" AutomationProperties.Name="收藏与书签" Click="OnBrowserBookmarksClick" Style="{StaticResource BrowserIconButton}">
                         <TextBlock Text="&#x22EE;" FontFamily="Segoe UI" FontSize="18" />
                     </Button>
-                    <Button x:Name="AiMaximizeRestoreButton" ToolTip="最大化或还原" Click="OnMaximizeRestoreClick" Style="{StaticResource BrowserCaptionButton}">
-                        <TextBlock x:Name="AiMaximizeGlyph" Text="&#xE922;" FontSize="12" />
+                    <Button x:Name="AiMaximizeRestoreButton" ToolTip="最大化或还原" AutomationProperties.Name="最大化或还原悬浮浏览器" Click="OnMaximizeRestoreClick" Style="{StaticResource CaptionButtonStyle}">
+                        <Path x:Name="AiMaximizeGlyph" Style="{StaticResource MaximizeCaptionPathStyle}" />
                     </Button>
-                    <Button x:Name="AiCloseButton" Content="&#xE8BB;" Click="OnCloseClick" Style="{StaticResource BrowserCloseButton}" />
+                    <Button x:Name="AiCloseButton" ToolTip="关闭浏览器" AutomationProperties.Name="关闭浏览器" Click="OnCloseClick" Style="{StaticResource CloseCaptionButtonStyle}">
+                        <Path Style="{StaticResource CloseCaptionPathStyle}" />
+                    </Button>
                 </StackPanel>
                 <ComboBox x:Name="SiteComboBox" Visibility="Collapsed" DisplayMemberPath="Name" SelectionChanged="OnSiteSelectionChanged" />
                 <TextBlock x:Name="AddressText" Visibility="Collapsed" />
                 <TextBlock x:Name="FooterText" Visibility="Collapsed" Text="默认穿透；按快捷键切换交互后操作网页。" />
             </Grid>
-            <Border x:Name="BrowserViewport" Grid.Row="1" Margin="4,0,4,4" Background="{DynamicResource ToolWindowEditorBrush}" CornerRadius="11" ClipToBounds="True"
+            <Border x:Name="BrowserViewport" Grid.Row="1" Margin="4,0,4,4" Background="Transparent" ClipToBounds="True"
                     ToolTip="{Binding Text, ElementName=FooterText}">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="CornerRadius" Value="11" />
+                        <Setter Property="views:GlassWindowFrame.IsEndfield" Value="{DynamicResource IsEndfieldStyle}" />
+                        <Style.Triggers>
+                            <Trigger Property="views:GlassWindowFrame.IsEndfield" Value="True">
+                                <Setter Property="CornerRadius" Value="4" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
                 <Grid x:Name="BrowserHost">
-                    <Border x:Name="StatusPanel" Background="{DynamicResource ToolWindowContentBrush}" Visibility="Collapsed">
-                        <StackPanel VerticalAlignment="Center" Margin="16" MaxWidth="420" HorizontalAlignment="Center">
-                            <TextBlock x:Name="StatusTitle" Text="网页暂时不可用" FontSize="16" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource SettingsInkBrush}" TextAlignment="Center" />
-                            <TextBlock x:Name="StatusDetail" Margin="0,8,0,14" TextWrapping="Wrap" TextAlignment="Center" Foreground="{DynamicResource SettingsMutedBrush}" />
-                            <WrapPanel HorizontalAlignment="Center">
-                                <Button Content="重试" Click="OnRetryClick" Style="{StaticResource PrimaryActionButtonStyle}" Margin="0,0,6,6" />
-                                <Button Content="修复 WebView2" Click="OnInstallRuntimeClick" Style="{StaticResource ToolbarButtonStyle}" Margin="0,0,6,6" />
-                                <Button Content="浏览器打开" Click="OnExternalClick" Style="{StaticResource ToolbarButtonStyle}" Margin="0,0,0,6" />
-                            </WrapPanel>
-                        </StackPanel>
+                    <Border x:Name="StatusPanel" Background="{DynamicResource BrowserWindowBackgroundBrush}" Visibility="Collapsed">
+                        <Grid>
+                            <Border Height="3" VerticalAlignment="Top" IsHitTestVisible="False"
+                                    Background="{DynamicResource EndfieldAccentBarBrush}" Style="{StaticResource EndfieldBrowserVisibleStyle}" />
+                            <StackPanel VerticalAlignment="Center" Margin="16" MaxWidth="420" HorizontalAlignment="Center">
+                                <TextBlock x:Name="StatusTitle" Text="网页暂时不可用" FontSize="16" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource SettingsInkBrush}" TextAlignment="Center" />
+                                <TextBlock Text="// SIGNAL LOST" Margin="0,4,0,0" TextAlignment="Center"
+                                           FontFamily="Consolas, Cascadia Mono" FontSize="11"
+                                           Foreground="{DynamicResource SettingsMutedBrush}" Style="{StaticResource EndfieldBrowserVisibleStyle}" />
+                                <TextBlock x:Name="StatusDetail" Margin="0,8,0,14" TextWrapping="Wrap" TextAlignment="Center" Foreground="{DynamicResource SettingsMutedBrush}" />
+                                <WrapPanel HorizontalAlignment="Center">
+                                    <Button Content="重试" Click="OnRetryClick" Style="{StaticResource PrimaryActionButtonStyle}" Margin="0,0,6,6" />
+                                    <Button Content="修复 WebView2" Click="OnInstallRuntimeClick" Style="{StaticResource ToolbarButtonStyle}" Margin="0,0,6,6" />
+                                    <Button Content="浏览器打开" Click="OnExternalClick" Style="{StaticResource ToolbarButtonStyle}" Margin="0,0,0,6" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Grid>
                     </Border>
                 </Grid>
+            </Border>
+            <Border x:Name="EndfieldBrowserTelemetryBar" Grid.Row="2" Height="22" Padding="8,0"
+                    Style="{StaticResource EndfieldBrowserVisibleStyle}" Background="{DynamicResource ToolWindowTitleBarBrush}"
+                    BorderBrush="{DynamicResource SettingsLineBrush}" BorderThickness="0,1,0,0">
+                <DockPanel LastChildFill="False" TextElement.FontFamily="Consolas, Cascadia Mono"
+                           TextElement.FontSize="10" TextElement.Foreground="{DynamicResource SettingsMutedBrush}">
+                    <TextBlock DockPanel.Dock="Right" Text="TLS · WEBVIEW2" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+                            <StackPanel.Resources>
+                                <Style TargetType="Border">
+                                    <Setter Property="Width" Value="2" />
+                                    <Setter Property="Margin" Value="0,0,2,0" />
+                                    <Setter Property="VerticalAlignment" Value="Bottom" />
+                                    <Setter Property="Background" Value="{DynamicResource EndfieldProtocolBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowActivated, RelativeSource={RelativeSource AncestorType=Window}}" Value="False">
+                                            <Setter Property="Background" Value="{DynamicResource EndfieldAccentBarBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Resources>
+                            <Border Height="3" /><Border Height="6" /><Border Height="9" />
+                        </StackPanel>
+                        <TextBlock Padding="3,1" FontWeight="SemiBold">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Text" Value="INTERACTIVE" />
+                                    <Setter Property="Foreground" Value="{DynamicResource EndfieldProtocolBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowActivated, RelativeSource={RelativeSource AncestorType=Window}}" Value="False">
+                                            <Setter Property="Text" Value="PASS-THROUGH" />
+                                            <Setter Property="Background" Value="{DynamicResource EndfieldAccentBarBrush}" />
+                                            <Setter Property="Foreground" Value="{DynamicResource EndfieldPrimaryButtonHoverInkBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Margin="10,0,0,0" VerticalAlignment="Center"
+                                   Text="{Binding Text, ElementName=ZoomText, StringFormat='ZOOM: {0}'}" />
+                        <TextBlock Margin="10,0,0,0" VerticalAlignment="Center"
+                                   Text="{Binding Opacity, RelativeSource={RelativeSource AncestorType=Window}, StringFormat='OPACITY: {0:0%}'}" />
+                    </StackPanel>
+                </DockPanel>
             </Border>
             <Popup x:Name="BrowserAppearancePopup" PlacementTarget="{Binding ElementName=BrowserAppearanceButton}" Placement="Bottom"
                    StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" VerticalOffset="5">

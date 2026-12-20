@@ -10,6 +10,8 @@ internal static class Program
     {
         try
         {
+            if(arguments is ["--enable-child-sessions"] or ["--repair-terminal-service"])
+                return FloatDesk.Windows.Diagnostics.EnvironmentRepairActions.RunElevated(arguments[0]);
             if (arguments is ["--install"])
                 return SessionBrokerInstallation.Install();
             if (arguments is ["--uninstall"])

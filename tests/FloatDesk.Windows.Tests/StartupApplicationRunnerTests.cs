@@ -78,6 +78,21 @@ public sealed class StartupApplicationRunnerTests
         }
     }
 
+    [Fact]
+    public async Task HostDuplicateIsSkippedBeforeChildLaunch()
+    {
+        var path = Environment.ProcessPath!;
+        var result = await StartupApplicationRunner.RunAsync(
+            CreateCommand(CreateEntry(path)),
+            CancellationToken.None,
+            _ => true);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(
+            "{\"skipped\":\"already-running-in-host-session\"}",
+            result.DataJson);
+    }
+
     private static SessionStartupEntry CreateEntry(string path) => new(
         Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
         "测试应用",

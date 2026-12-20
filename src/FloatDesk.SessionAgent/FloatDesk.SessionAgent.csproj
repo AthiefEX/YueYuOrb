@@ -18,4 +18,15 @@
     <ProjectReference Include="../FloatDesk.Core/FloatDesk.Core.csproj" />
     <ProjectReference Include="../FloatDesk.Windows/FloatDesk.Windows.csproj" />
   </ItemGroup>
+  <Target Name="KeepAgentValidationFiles" BeforeTargets="_ComputeFilesToBundle" Condition="'$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Update="@(ResolvedFileToPublish)"
+          Condition="'%(ResolvedFileToPublish.RelativePath)' == 'FloatDesk.Core.dll' Or '%(ResolvedFileToPublish.RelativePath)' == 'FloatDesk.Windows.dll'">
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+  <Target Name="PublishAgentValidationAssembly" AfterTargets="Publish" Condition="'$(PublishSingleFile)' == 'true'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(PublishDir)" />
+  </Target>
 </Project>

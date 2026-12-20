@@ -67,7 +67,8 @@ public partial class SettingsWindow
             Button("关机", () => _ = ChangeSelectedHyperVVmAsync(false)),
             Button("打开控制台", OpenSelectedHyperVConsole),
             Button("原生控制台", () => _ = OpenNativeHyperVConsoleAsync()),
-            Button("删除", () => _ = DeleteSelectedHyperVVmAsync())));
+            Button("删除虚拟机与文件", () => _ = DeleteSelectedHyperVVmAsync(), "DangerActionButtonStyle"),
+            Button("清理删除残留", () => _ = RetryHyperVDeletionAsync())));
         panel.Children.Add(BuildSelectedVmResources());
         panel.Children.Add(ButtonRow(
             Button("从 ISO 创建空白虚拟机（手动安装）", () => _ = CreateHyperVVmAsync()),
@@ -135,6 +136,7 @@ public partial class SettingsWindow
         var environmentId = Guid.NewGuid();
         try
         {
+            if (!await CheckInstallationRiskAsync(preparing: true) || !await EnsureHyperVInstallationReadyAsync() || !await CheckInstallationRiskAsync(preparing: false)) return;
             var options = ReadHyperVCreationFields();
             var root = Path.Combine(options.StorageDirectory, name);
             _hyperVVmStatus.Text = "正在创建第二代虚拟机，请勿关闭设置…";
@@ -162,56 +164,8 @@ public partial class SettingsWindow
         catch (Exception exception) { _hyperVVmStatus.Text = $"操作失败：{exception.Message}"; }
     }
 
-    private async Task DeleteSelectedHyperVVmAsync()
-    {
-        if (_hyperVVmList.SelectedItem is not HyperVVirtualMachine vm)
-        {
-            _hyperVVmStatus.Text = "请先选择虚拟机。";
-            return;
-        }
-
-        var owned = _viewModel.DesktopSessionEnvironments.Any(environment =>
-            environment.Backend == DesktopSessionBackendKind.HyperV &&
-            Guid.TryParse(environment.BackendProfileId, out var id) && id == vm.Id) || vm.OwnedByProduct;
-        if (!owned)
-        {
-            _hyperVVmStatus.Text = "为避免误删外部虚拟机，只能删除由月语创建并登记的虚拟机。";
-            return;
-        }
-
-        if (vm.State != HyperVVirtualMachineState.Off)
-        {
-            _hyperVVmStatus.Text = "请先关机，再删除虚拟机。";
-            return;
-        }
-
-        var confirmation = MessageBox.Show(
-            this,
-            $"确定删除虚拟机“{vm.Name}”及其虚拟磁盘吗？此操作不可撤销。",
-            "删除 Hyper-V 虚拟机",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning);
-        if (confirmation != MessageBoxResult.Yes)
-            return;
-
-        try
-        {
-            _hyperVVmStatus.Text = "正在删除虚拟机及虚拟磁盘，请稍候…";
-            await _hyperVVmManager.DeleteAsync(vm.Id, deleteDisk: true, ownedByProduct: true, CancellationToken.None);
-            var environment = _viewModel.DesktopSessionEnvironments.FirstOrDefault(item =>
-                item.Backend == DesktopSessionBackendKind.HyperV &&
-                item.BackendProfileId.Equals(vm.Id.ToString(), StringComparison.OrdinalIgnoreCase));
-            if (environment is not null)
-                _viewModel.RemoveDesktopSessionEnvironment(environment.Id);
-            RefreshDesktopSessionsPage();
-            _hyperVVmStatus.Text = "虚拟机及虚拟磁盘已删除。";
-            await RefreshHyperVVmsAsync();
-        }
-        catch (Exception exception)
-        {
-            _hyperVVmStatus.Text = $"删除失败：{exception.Message}";
-        }
-    }
+    private Task DeleteSelectedHyperVVmAsync() => _hyperVVmList.SelectedItem is HyperVVirtualMachine vm
+        ? DeleteHyperVVmWithPreviewAsync(vm) : Task.CompletedTask;
 
     private async void OpenSelectedHyperVConsole()
     {
@@ -229,6 +183,7 @@ public partial class SettingsWindow
             {
                 var status = await _desktopSessionActions.StartEnvironmentAsync(environment.Id, CancellationToken.None);
                 _hyperVVmStatus.Text = status.Message;
+                if (!status.Success) await NotifyEnvironmentFailureAsync(FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.HyperV, status.ErrorCode);
                 return;
             }
             if (_standaloneHyperVConsole is null)
@@ -236,19 +191,37 @@ public partial class SettingsWindow
                 _standaloneHyperVConsole = new FloatDesk.App.DesktopSessions.HyperVConsoleController();
                 Closed += (_, _) => _standaloneHyperVConsole.Dispose();
             }
-            await _standaloneHyperVConsole.ShowAsync(vm.Id, 1280, 720, [],
+            var savedEnvironment = _settings.Current.DesktopSessions.Environments.FirstOrDefault(item =>
+                item.Backend == DesktopSessionBackendKind.HyperV && Guid.TryParse(item.BackendProfileId, out var id) && id == vm.Id);
+            await _standaloneHyperVConsole.ShowAsync(vm.Id, savedEnvironment?.DesktopWidth ?? 1280, savedEnvironment?.DesktopHeight ?? 720,
+                savedEnvironment is null ? [] : DesktopSessionSharing.ActivePaths(savedEnvironment),
                 () => Task.FromResult("控制台已关闭，虚拟机继续运行。"), CancellationToken.None,
-                openSettings: () => { Show(); Activate(); SelectDesktopSessionsPage(); });
+                openSettings: GetConsoleSettingsAction());
             _hyperVVmStatus.Text = "已打开月语 Hyper-V 控制台。";
         }
         catch (Exception exception)
         {
             _hyperVVmStatus.Text = $"打开 Hyper-V 控制台失败：{exception.Message}";
+            await NotifyEnvironmentFailureAsync(FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope.HyperV, null);
         }
     }
 
     private FloatDesk.App.DesktopSessions.HyperVConsoleController? _standaloneHyperVConsole;
     private FloatDesk.App.DesktopSessions.HyperVConsoleController? _nativeHyperVConsole;
+    private Action? _openConsoleSettings;
+
+    internal void UseSharedConsoleControllers(
+        DesktopSessions.HyperVConsoleController standalone,
+        DesktopSessions.HyperVConsoleController native,
+        Action openSettings)
+    {
+        _standaloneHyperVConsole = standalone;
+        _nativeHyperVConsole = native;
+        _openConsoleSettings = openSettings;
+    }
+
+    private Action GetConsoleSettingsAction() =>
+        _openConsoleSettings ?? (() => { Show(); Activate(); SelectDesktopSessionsPage(); });
 
     private async Task OpenNativeHyperVConsoleAsync()
     {
@@ -260,8 +233,11 @@ public partial class SettingsWindow
                 _nativeHyperVConsole = new FloatDesk.App.DesktopSessions.HyperVConsoleController();
                 Closed += (_, _) => _nativeHyperVConsole.Dispose();
             }
-            await _nativeHyperVConsole.ShowAsync(vm.Id, 1280, 720, [], () => Task.FromResult("控制台已关闭，虚拟机继续运行。"), CancellationToken.None,
-                openSettings: () => { Show(); Activate(); SelectDesktopSessionsPage(); }, useSavedLogin: false);
+            var savedEnvironment = _settings.Current.DesktopSessions.Environments.FirstOrDefault(item =>
+                item.Backend == DesktopSessionBackendKind.HyperV && Guid.TryParse(item.BackendProfileId, out var id) && id == vm.Id);
+            await _nativeHyperVConsole.ShowAsync(vm.Id, savedEnvironment?.DesktopWidth ?? 1280, savedEnvironment?.DesktopHeight ?? 720,
+                savedEnvironment is null ? [] : DesktopSessionSharing.ActivePaths(savedEnvironment), () => Task.FromResult("控制台已关闭，虚拟机继续运行。"), CancellationToken.None,
+                openSettings: GetConsoleSettingsAction(), useSavedLogin: false);
             _hyperVVmStatus.Text = "已打开原生连接，不使用自动认证。";
         }
         catch (Exception exception) { _hyperVVmStatus.Text = exception.Message; }
@@ -287,11 +263,29 @@ public partial class SettingsWindow
     {
         if (_hyperVFeatureOperationRunning)
             return;
+        if (_vmNetworkSetupRunning) { _hyperVFeatureStatus.Text = "正在准备网络，请等待完成后再更改 Hyper-V 组件。"; return; }
         var message = enable
             ? "将安装/启用 Hyper-V 系统组件，可能改变其他虚拟机、模拟器的运行方式。需要管理员授权，可能需要重启；不会创建 VM 或自动重启。继续？"
             : "将关闭 Hyper-V 系统组件。请先保存并关闭所有 Hyper-V 虚拟机；此操作影响本机所有 Hyper-V 用户，可能需要重启，不删除虚拟机或磁盘。继续？";
         if (MessageBox.Show(this, message, "Hyper-V 系统组件", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
+        if (enable)
+        {
+            try
+            {
+                if (!await CheckInstallationRiskAsync(preparing: true)) return;
+                if (await PrepareHyperVComponentsAsync() == 3010) await OfferEnvironmentRestartAsync();
+                await PersistRepairVerificationAsync(["enable-hyperv"]);
+            }
+            catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223)
+            { ShowPreparationStatus("已取消管理员授权，未完成环境准备。"); }
+            catch (Exception error)
+            {
+                ShowPreparationStatus("环境准备未完成，请在诊断与修复页面导出诊断日志。");
+                await _diagnosticLogger.WriteExceptionAsync("hyperv.preparation.failed", error, "PrepareHyperV");
+            }
+            return;
+        }
         _hyperVFeatureOperationRunning = true;
         _hyperVFeatureStatus.Text = "正在处理系统组件，请等待完成后再关闭设置。";
         try
@@ -307,21 +301,6 @@ public partial class SettingsWindow
                 return;
             }
 
-            if (enable)
-            {
-                using var toolsProcess = Process.Start(
-                    HyperVFeatureManagement.CreateManagementToolsCommand())
-                    ?? throw new InvalidOperationException("无法安装 Hyper-V 管理工具。");
-                await toolsProcess.WaitForExitAsync();
-                var toolsResult = HyperVFeatureManagement.ClassifyExitCode(toolsProcess.ExitCode);
-                if (!toolsResult.Succeeded)
-                {
-                    _hyperVFeatureStatus.Text =
-                        $"Hyper-V 组件已处理，但管理工具安装失败（退出码 {toolsResult.ExitCode}）。";
-                    return;
-                }
-            }
-
             using var bootProcess = Process.Start(
                 HyperVFeatureManagement.CreateBootConfigurationCommand(enable))
                 ?? throw new InvalidOperationException("无法配置 Hyper-V 启动项。");
@@ -334,6 +313,8 @@ public partial class SettingsWindow
             }
 
             await RefreshHyperVFeatureStatusAsync();
+            await RefreshVmSwitchesAsync();
+            if (result.RestartRequired) await OfferEnvironmentRestartAsync();
         }
         catch (System.ComponentModel.Win32Exception exception) when (exception.NativeErrorCode == 1223)
         {

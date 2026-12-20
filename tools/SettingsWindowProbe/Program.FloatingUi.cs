@@ -126,7 +126,7 @@ internal static partial class Program
                 double Right(string name) { var element = (FrameworkElement)browser.FindName(name); return element.TranslatePoint(new System.Windows.Point(element.ActualWidth, 0), title).X; }
                 double Left(string name) => ((FrameworkElement)browser.FindName(name)).TranslatePoint(new System.Windows.Point(), title).X;
                 if (Right("BrowserAddressInput") > Left("PinButton") + 1 || Right("BrowserAppearanceButton") > Left("AiMinimizeButton") + 1 || Right("AiMinimizeButton") > Left("BrowserBookmarksButton") + 1 || Right("BrowserBookmarksButton") > Left("AiMaximizeRestoreButton") + 1)
-                    throw new InvalidOperationException("Compact browser controls overlap or bookmarks are not after minimize.");
+                    throw new InvalidOperationException($"Compact browser controls overlap or bookmarks are not after minimize. width={width}, addressRight={Right("BrowserAddressInput"):0.0}, pinLeft={Left("PinButton"):0.0}, appearanceRight={Right("BrowserAppearanceButton"):0.0}, minimizeLeft={Left("AiMinimizeButton"):0.0}, bookmarksLeft={Left("BrowserBookmarksButton"):0.0}, maximizeLeft={Left("AiMaximizeRestoreButton"):0.0}.");
                 CaptureProbeWindow(browser, Path.Combine(output, $"browser-compact-{theme}-{width:0}.png"));
             }
             var leftPoint = browser.PointToScreen(new System.Windows.Point(1, browser.ActualHeight / 2));
@@ -137,18 +137,22 @@ internal static partial class Program
             await VerifyBrowserBackdropTransparencyAsync(browser, opacity);
             if (Math.Abs(browser.DisplayOpacity - .55) > .001 || !browser.AllowsTransparency) throw new InvalidOperationException("Browser is not a composited translucent window.");
             await Task.Delay(350); CaptureProbeWindow(browser, Path.Combine(output, "browser-small-opacity.png"));
+            browser.ApplySettings(settings with { BrowserReleaseOnClose = true });
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            browser.Closed += (_, _) => closed.TrySetResult();
             browser.Close();
-            if (browser.IsVisible) throw new InvalidOperationException("Close did not hide the reusable browser.");
-            await browser.ShowAndEnsureAsync(CancellationToken.None);
-            if (!browser.IsClickThrough) throw new InvalidOperationException("Reopening browser did not restore watch mode.");
-            await browser.DisposeBrowserAsync();
-            await browser.ShowAndEnsureAsync(CancellationToken.None);
-            if (((WebView2CompositionControl)typeof(AiBrowserWindow).GetField("_browser", flags)!.GetValue(browser)!).CoreWebView2 is null)
-                throw new InvalidOperationException("Browser could not recreate WebView2.");
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            using var reopened = new AiBrowserWindow(paths, _ => Task.CompletedTask);
+            reopened.ApplySettings(settings);
+            await reopened.ShowAndEnsureAsync(CancellationToken.None);
+            if (!reopened.IsClickThrough || ((WebView2CompositionControl)typeof(AiBrowserWindow).GetField("_browser", flags)!.GetValue(reopened)!).CoreWebView2 is null)
+                throw new InvalidOperationException("Browser could not recreate WebView2 in watch mode after closing.");
+            reopened.Dispose();
+            reopened.Close();
         }
         finally { browser.Dispose(); browser.Dispose(); browser.Close(); }
         var orb = new OrbWindow(() => { }, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, () => { });
-        using (var night = new FloatDesk.App.Brightness.NightModeController(System.Windows.Threading.Dispatcher.CurrentDispatcher))
+        using (var night = new FloatDesk.App.Brightness.NightModeController(System.Windows.Threading.Dispatcher.CurrentDispatcher, preferFullscreenColor: false))
         {
             try
             {

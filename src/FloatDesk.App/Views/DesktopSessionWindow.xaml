@@ -7,7 +7,7 @@
         Background="{DynamicResource SettingsWindowBackgroundBrush}"
         Foreground="{DynamicResource SettingsInkBrush}" UseLayoutRounding="True" SnapsToDevicePixels="True">
     <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="48" ResizeBorderThickness="7" GlassFrameThickness="0" CornerRadius="16" UseAeroCaptionButtons="False" />
+        <shell:WindowChrome CaptionHeight="42" ResizeBorderThickness="7" GlassFrameThickness="0" CornerRadius="{DynamicResource ToolWindowChromeCornerRadius}" UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
     <Window.Resources>
         <ResourceDictionary>
@@ -17,22 +17,24 @@
         </ResourceDictionary>
     </Window.Resources>
     <Border Style="{StaticResource ToolWindowShellStyle}">
-        <Grid Background="{DynamicResource ToolWindowContentBrush}">
+        <Grid Style="{StaticResource ToolWindowContentGridStyle}">
             <Grid.RowDefinitions>
-                <RowDefinition Height="48" /><RowDefinition Height="*" /><RowDefinition Height="32" />
+                <RowDefinition Height="42" /><RowDefinition Height="*" /><RowDefinition Height="32" />
             </Grid.RowDefinitions>
             <Grid Style="{StaticResource ToolWindowTitleBarStyle}" MouseLeftButtonDown="OnTitleBarMouseDown">
-                <TextBlock x:Name="EnvironmentNameText" Margin="18,0,160,0" VerticalAlignment="Center" FontWeight="SemiBold" />
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                <Border Style="{StaticResource EndfieldAccentBarStyle}" Margin="8,0,0,0" />
+                <TextBlock x:Name="EnvironmentNameText" Style="{StaticResource InactiveCaptionStyle}" Margin="18,0,160,0" VerticalAlignment="Center" FontWeight="SemiBold" />
+                <StackPanel HorizontalAlignment="Right" Style="{StaticResource CaptionButtonGroupStyle}">
                     <Button x:Name="ResolutionMenuButton" Style="{StaticResource CaptionButtonStyle}" Click="OnResolutionMenuClick" AutomationProperties.Name="设置分身分辨率"><TextBlock Text="⋮" FontSize="22" /></Button>
-                    <Button Style="{StaticResource CaptionButtonStyle}" Click="OnMinimizeClick" AutomationProperties.Name="最小化分身"><TextBlock FontFamily="{StaticResource SettingsIconFont}" Text="&#xE921;" /></Button>
-                    <Button Style="{StaticResource CaptionButtonStyle}" Click="OnMaximizeClick" AutomationProperties.Name="最大化或还原分身"><TextBlock x:Name="MaximizeGlyph" FontFamily="{StaticResource SettingsIconFont}" Text="&#xE922;" /></Button>
-                    <Button Style="{StaticResource CloseCaptionButtonStyle}" Click="OnCloseClick" AutomationProperties.Name="关闭并清理分身"><TextBlock FontFamily="{StaticResource SettingsIconFont}" Text="&#xE8BB;" /></Button>
+                    <Border Width="1" Height="14" Margin="6,0,1,0" Background="{DynamicResource SettingsLineBrush}" />
+                    <Button Style="{StaticResource CaptionButtonStyle}" Click="OnMinimizeClick" AutomationProperties.Name="最小化分身"><Path Style="{StaticResource MinimizeCaptionPathStyle}" /></Button>
+                    <Button Style="{StaticResource CaptionButtonStyle}" Click="OnMaximizeClick" AutomationProperties.Name="最大化或还原分身"><Path x:Name="MaximizeGlyph" Style="{StaticResource MaximizeCaptionPathStyle}" /></Button>
+                    <Button Style="{StaticResource CloseCaptionButtonStyle}" Click="OnCloseClick" AutomationProperties.Name="关闭并清理分身"><Path Style="{StaticResource CloseCaptionPathStyle}" /></Button>
                 </StackPanel>
             </Grid>
             <Grid Grid.Row="1" ClipToBounds="True">
                 <wf:WindowsFormsHost x:Name="RdpHost" />
-                <Border x:Name="PlaceholderPanel" Background="{DynamicResource ToolWindowContentBrush}" IsHitTestVisible="False">
+                <Border x:Name="PlaceholderPanel" Style="{StaticResource ToolWindowContentBorderStyle}" IsHitTestVisible="False">
                     <TextBlock Text="正在准备分身桌面…" HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
             </Grid>

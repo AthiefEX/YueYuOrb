@@ -13,11 +13,39 @@ namespace FloatDesk.Ui.Tests;
 public sealed class BrightnessControlWindowTests
 {
     [Fact]
+    public void OpeningRestoresPlacementBeforeRevealingWhileBrightnessReadIsPending()
+    {
+        RunSta(() =>
+        {
+            using var night = new NightModeController(Dispatcher.CurrentDispatcher, preferFullscreenColor: false);
+            var snapshot = new TaskCompletionSource<BrightnessSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var service = new FakeBrightness { Snapshot = snapshot.Task };
+            var screen = System.Windows.Forms.Screen.PrimaryScreen!;
+            using var window = new BrightnessControlWindow(service, night, new())
+            {
+                RememberedPlacement = new("brightness-panel", screen.DeviceName, 1, 1, 360, 360)
+            };
+            double? opacityWhenShown = null;
+            window.IsVisibleChanged += (_, _) => { if (window.IsVisible) opacityWhenShown ??= window.Opacity; };
+
+            window.Show();
+            Pump(50);
+
+            Assert.Equal(0d, opacityWhenShown);
+            Assert.Equal(1d, window.Opacity);
+            Assert.False(snapshot.Task.IsCompleted);
+            var placement = PopupWindowInteraction.CapturePlacement(window, "brightness-panel");
+            Assert.Equal(screen.DeviceName, placement.MonitorId);
+            if (screen.WorkingArea.Width > window.ActualWidth + 20) Assert.InRange(placement.RelativeX, 0.98, 1.0);
+        });
+    }
+
+    [Fact]
     public void PopupIsCoveredByWindowEventsWithoutWaitingForPolling()
     {
         RunSta(() =>
         {
-            using var night = new NightModeController(Dispatcher.CurrentDispatcher);
+            using var night = new NightModeController(Dispatcher.CurrentDispatcher, preferFullscreenColor: false);
             using var popup = new PopupWindowThread();
             night.SetDimmingPercent(0);
             night.SetEnabled(true);
@@ -52,7 +80,7 @@ public sealed class BrightnessControlWindowTests
     {
         RunSta(() =>
         {
-            using var night = new NightModeController(Dispatcher.CurrentDispatcher);
+            using var night = new NightModeController(Dispatcher.CurrentDispatcher, preferFullscreenColor: false);
             using var window = new BrightnessControlWindow(new FakeBrightness(), night, new());
             var changed = typeof(BrightnessControlWindow).GetEvent("DimmingCommitted");
             Assert.NotNull(changed);
@@ -83,7 +111,7 @@ public sealed class BrightnessControlWindowTests
     {
         RunSta(() =>
         {
-            using var night = new NightModeController(Dispatcher.CurrentDispatcher);
+            using var night = new NightModeController(Dispatcher.CurrentDispatcher, preferFullscreenColor: false);
             using var popup = new PopupWindowThread();
             night.SetDimmingPercent(0); // Exercise native stacking without darkening the test desktop.
             night.SetEnabled(true);
@@ -146,7 +174,7 @@ public sealed class BrightnessControlWindowTests
     {
         RunSta(() =>
         {
-            using var night = new NightModeController(Dispatcher.CurrentDispatcher);
+            using var night = new NightModeController(Dispatcher.CurrentDispatcher, preferFullscreenColor: false);
             var service = new FakeBrightness();
             using var window = new BrightnessControlWindow(service, night, new());
             window.Show(); Pump(70);
@@ -302,7 +330,9 @@ public sealed class BrightnessControlWindowTests
     private sealed class FakeBrightness : IBrightnessService
     {
         public List<(string, int)> Writes = [];
-        public Task<BrightnessSnapshot> GetSnapshotAsync(CancellationToken cancellationToken) => Task.FromResult(new BrightnessSnapshot([new("a", "A", 10, null, true), new("b", "B", 80, null, false)]));
+        public Task<BrightnessSnapshot>? Snapshot { get; init; }
+        public Task<BrightnessSnapshot> GetSnapshotAsync(CancellationToken cancellationToken) => Snapshot?.WaitAsync(cancellationToken)
+            ?? Task.FromResult(new BrightnessSnapshot([new("a", "A", 10, null, true), new("b", "B", 80, null, false)]));
         public Task<BrightnessWriteResult> SetPercentAsync(string deviceId, int percent, CancellationToken cancellationToken)
         { Writes.Add((deviceId, percent)); return Task.FromResult(new BrightnessWriteResult(deviceId, percent, null)); }
         public void Dispose() { }

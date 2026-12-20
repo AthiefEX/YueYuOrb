@@ -10,6 +10,59 @@ namespace FloatDesk.Ui.Tests;
 public sealed class WindowCoordinatorCaptureTests
 {
     [Fact]
+    public void FinishedCountdownClosesItsWindow()
+    {
+        RunScenario(async () =>
+        {
+            var countdown = new CountdownWindow();
+            var closed = false;
+            countdown.Closed += (_, _) => closed = true;
+            countdown.Show();
+            try
+            {
+                countdown.Finish();
+                Assert.True(await countdown.Completed);
+                Assert.True(closed);
+            }
+            finally { if (!closed) countdown.Close(); }
+        });
+    }
+
+    [Fact]
+    public void ClosedToolIsReleasedAndCanBeOpenedAgain()
+    {
+        RunScenario(async () =>
+        {
+            var orb = new Window();
+            var panel = new Window();
+            var coordinator = new WindowCoordinator(
+                new() { [FloatDesk.Core.Contracts.ToolWindow.Assistant] = () => new Window() },
+                orb, panel);
+            try
+            {
+                var tool = FloatDesk.Core.Contracts.ToolWindow.Assistant;
+                coordinator.ShowTool(tool);
+                var first = Assert.Single(coordinator.ToolWindows);
+                await using (await coordinator.HideForCaptureAsync(CancellationToken.None))
+                {
+                    first.Close();
+                    Assert.Empty(coordinator.ToolWindows);
+                }
+                coordinator.ShowTool(tool);
+                var reopened = Assert.Single(coordinator.ToolWindows);
+                Assert.NotSame(first, reopened);
+                Assert.True(reopened.IsVisible);
+            }
+            finally
+            {
+                foreach (var window in coordinator.ToolWindows) window.Close();
+                panel.Close();
+                orb.Close();
+            }
+        });
+    }
+
+    [Fact]
     public void CaptureHidingRestoresRegisteredTransientWindow()
     {
         RunScenario(async () =>
@@ -175,7 +228,7 @@ public sealed class WindowCoordinatorCaptureTests
         });
     }
 
-    private static void RunScenario(Func<Task> scenario)
+    internal static void RunScenario(Func<Task> scenario)
     {
         Exception? failure = null;
         var thread = new Thread(() =>

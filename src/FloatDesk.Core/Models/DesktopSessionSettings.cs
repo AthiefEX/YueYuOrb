@@ -69,6 +69,7 @@ public sealed record EnvironmentProfile(
     public bool GpuSharingEnabled { get; init; }
     public bool UseAuthenticatedRdp { get; init; } = true;
     public IReadOnlyList<string> HostSharedPaths { get; init; } = [];
+    public IReadOnlyList<string> DisabledHostSharedPaths { get; init; } = [];
     public static EnvironmentProfile CreateDefault() => new(
         Guid.Empty,
         string.Empty,
@@ -255,6 +256,12 @@ public static class DesktopSessionSettingsValidator
 
         foreach (var environment in settings.Environments)
         {
+            if (environment.HostSharedPaths is null || environment.DisabledHostSharedPaths is null ||
+                environment.HostSharedPaths.Count > 16 || environment.DisabledHostSharedPaths.Count > 16 ||
+                environment.HostSharedPaths.Any(string.IsNullOrWhiteSpace) ||
+                environment.DisabledHostSharedPaths.Any(path => string.IsNullOrWhiteSpace(path) ||
+                    !environment.HostSharedPaths.Contains(path, StringComparer.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Shared folder preferences are invalid.");
             DesktopSessionResolutionPreferences.Validate(environment.DesktopWidth, environment.DesktopHeight);
             if (!Enum.IsDefined(environment.Backend) ||
                 !Enum.IsDefined(environment.StartupPolicy) ||

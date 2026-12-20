@@ -1,0 +1,115 @@
+兼容策略与开关说明
+==================
+
+本包的关键前提
+--------------
+程序目录里已经包含完整的 .NET 10 桌面运行时，且 YueYuOrb.runtimeconfig.json
+使用的是 "includedFrameworks" 而不是 "framework"。
+
+这两点意味着：程序启动时根本不会去系统里查找 .NET，也不存在"检查是否装了
+.NET / 装的是哪个版本"这一步。所以本包不需要"绕开 .NET 检查"——它从一开始
+就不做这个检查。
+
+下面这些策略，只在你想进一步隔离系统环境、或排查启动崩溃时才有意义。
+
+
+一、启动器默认已生效的策略
+--------------------------
+DOTNET_MULTILEVEL_LOOKUP=0
+    禁止运行时向系统级 .NET 安装目录（Program Files\dotnet 等）探测。
+    对 self-contained 包是额外保险，避免和机器上已装的其他 .NET 串味。
+
+WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=runtime\webview2\fixed
+    当包内存在内置 WebView2 内核时自动设置，让 WebView2 只使用随包内核，
+    不读系统安装的 WebView2，也不需要安装。
+
+
+二、手动可用的开关（在命令行里传给 Start.cmd）
+----------------------------------------------
+Start.cmd /safe
+   等价于同时设置：
+     DOTNET_ReadyToRun=0            忽略预编译(R2R)代码，全部在目标机 JIT
+     DOTNET_TieredCompilation=0     关闭分层编译，启动路径更确定
+     DOTNET_EnableWriteXorExecute=0 关闭 W^X 内存保护策略
+   用于规避 0x80131506（CLR 执行引擎内部错误）一类与代码生成、
+   内存保护、安全软件注入相关的崩溃。功能不变，启动稍慢。
+
+Start.cmd /trace
+     COREHOST_TRACE=1
+     COREHOST_TRACEFILE=<包目录>\corehost-trace.log
+     COREHOST_TRACE_VERBOSITY=4
+   输出宿主加载全过程日志。启动阶段直接崩溃、连窗口都不出现时，
+   这个日志能指出停在哪一步（找 hostfxr / 找 coreclr / 加载程序集）。
+
+Start.cmd /check
+    只做环境自检，不启动程序。
+
+Start.cmd /dump
+    启动并在崩溃时抓转储（等价于双击 Start-Dump.cmd）。设置：
+     DOTNET_DbgEnableMiniDump=1
+     DOTNET_DbgMiniDumpType=4        完整内存转储
+     DOTNET_DbgMiniDumpName=<包目录>\crashes\crash.%p.dmp
+    由运行库自带的 createdump 生成，托管未处理异常与原生崩溃都能捕获。
+    有了 .dmp 才能区分“CLR 自身出错”与“主程序代码触发”。
+
+
+三、其他可参考的运行时策略（按需自建快捷方式）
+----------------------------------------------
+DOTNET_ROOT / DOTNET_ROOT_X64
+    强制指定运行时根目录。仅对"框架依赖"部署有意义；
+    本包是自带运行时，设置了也不会被使用。
+
+runtimeconfig.json 里改 "framework" → "includedFrameworks"
+    这是"自带运行时、不查系统 .NET"的正式做法，本包已采用。
+
+runtimeconfig.json 里加 "rollForward": "disable"
+    仅对框架依赖部署有用（阻止向上滚动到更高版本）。
+    自带运行时部署没有版本查找，因此该策略对本包无效果。
+
+DOTNET_gcServer=1 / DOTNET_TieredPGO
+    性能相关，与兼容性无关，不建议乱加。
+
+
+四、Windows 10 LTSC 专项说明
+---------------------------
+LTSC 2021 的内部版本是 19044，满足本程序 19041 的最低要求；LTSC 2019 是 17763，
+低于门槛，无法运行。
+
+LTSC 与本包相关的只有两点差异：
+
+1) 默认没有 WebView2 运行时，也没有应用商店。
+   本包内置 fixed 内核（runtime\webview2\fixed），启动时设置
+   WEBVIEW2_BROWSER_EXECUTABLE_FOLDER 指向它，既不安装也不写注册表，
+   因此不依赖系统是否装过 WebView2。
+
+2) 补丁级别常低于同期的普通 Windows。
+   .NET 7 起默认启用 W^X（写异或执行）双映射，在旧补丁级别或安全软件拦截
+   内存映射时会以 0x80131506 终止进程。兼容模式关闭它：
+
+       DOTNET_EnableWriteXorExecute=0
+       DOTNET_TieredCompilation=0
+       DOTNET_ReadyToRun=0
+
+   启动器检测到 0x80131506、0xC0000135、0xC0000005、0xC0000409、
+   0xC00000FD、0xC0000142、0xE0434352 这些退出码时，会自动用上述参数重试一次，
+   并把结果写进 last-launch.txt。也可以直接双击 Start-Safe.cmd 强制走这条路。
+
+
+五、怎么确认"真的没用到系统 .NET"
+--------------------------------
+1. 在包目录执行：Start.cmd /check
+   输出里应看到 "模式: 自带运行时 self-contained" 与文件指纹全部一致。
+2. 执行：Diagnose.cmd
+   会列出 coreclr.dll / hostfxr.dll 等是否就位、系统 C 运行时状态、
+   WebView2 状态与最近崩溃事件。
+3. 极端验证（可选）：在一台从未安装 .NET 的机器或全新 Windows 沙盒里，
+   直接解压运行。若仍失败，把 /trace 生成的 corehost-trace.log 发回。
+
+
+六、这些策略解决不了的情况
+--------------------------
+- 目标系统低于 Windows 10 内部版本 19041（例如 1809、LTSC 2016、Win7/8）。
+  这是程序与 .NET 10 的硬性前提，任何开关都绕不过。
+- 32 位系统、ARM64 原生环境。
+- 安全软件主动拦截或删除包内 DLL（表现为文件指纹不一致，启动器会直接报出）。
+- 桌面分身 / Hyper-V 等功能依赖系统组件与管理员权限，与本包自带运行时无关。

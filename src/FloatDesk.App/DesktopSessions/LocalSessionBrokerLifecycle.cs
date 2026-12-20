@@ -6,6 +6,11 @@ namespace FloatDesk.App.DesktopSessions;
 
 public static class LocalSessionBrokerLifecycle
 {
+    public static async Task VerifyInstalledPayloadAsync(CancellationToken token)
+    {
+        var matches = await Task.Run(() => SessionBrokerPayload.Matches(Path.Combine(AppContext.BaseDirectory, "desktop-sessions"), SessionBrokerPayload.InstalledRoot), token).ConfigureAwait(false);
+        if (!matches) throw new DesktopSessionOperationException("BrokerRepairRequired", "BrokerPayloadCheck", DesktopSessionErrorText.Describe("BrokerRepairRequired"));
+    }
     private const string ServiceName = "YueYuOrbSessionBroker";
 
     public static async Task SetRunningAsync(bool running)
@@ -23,7 +28,7 @@ public static class LocalSessionBrokerLifecycle
         if (inspection.ExitCode == 1060 && !running)
             return;
         if (inspection.ExitCode != 0)
-            throw new InvalidOperationException("分身服务未安装或无法访问，请先在设置中安装/修复服务。");
+            throw new DesktopSessionOperationException("LocalBrokerUnavailable","BrokerQuery","分身服务未安装或无法访问。请打开设置 → 关于 → 环境修复，安装/修复本地分身服务。",inspection.ExitCode);
         if (running && output.Contains("RUNNING", StringComparison.Ordinal))
             return;
         if (!running && output.Contains("STOPPED", StringComparison.Ordinal))
@@ -59,6 +64,7 @@ internal sealed class ServiceStartingSessionBroker : IChildSessionAgentBootstrap
         Guid environmentId, Guid generation, uint windowsSessionId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        await LocalSessionBrokerLifecycle.VerifyInstalledPayloadAsync(cancellationToken);
         await LocalSessionBrokerLifecycle.SetRunningAsync(true);
         cancellationToken.ThrowIfCancellationRequested();
         return await new SessionBrokerClient().LaunchAsync(environmentId, generation, windowsSessionId, cancellationToken);

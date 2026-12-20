@@ -8,7 +8,7 @@ namespace FloatDesk.Windows.DesktopSessions;
 
 public sealed partial class WindowsChildSessionAgentLauncher
 {
-    private async Task<uint> ProbeParentChildSessionAsync(SessionPeerIdentity caller, CancellationToken cancellationToken)
+    private async Task<ParentChildSessionProbeResult> ProbeParentChildSessionAsync(SessionPeerIdentity caller, CancellationToken cancellationToken)
     {
         var pipeName = "YueYuOrb.ParentProbe." + Guid.NewGuid().ToString("N");
         var security = new PipeSecurity();
@@ -18,11 +18,8 @@ public sealed partial class WindowsChildSessionAgentLauncher
         await using var pipe = NamedPipeServerStreamAcl.Create(
             pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
             4096, 4096, security);
-        var rawToken = await QueryUserTokenWithRetryAsync(caller.SessionId, cancellationToken).ConfigureAwait(false);
-        using var token = new SafeAccessTokenHandle(rawToken);
-        if (!string.Equals(GetTokenUserSid(token), caller.UserSid, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("ParentProbeUserMismatch");
-        var commandLine = Marshal.StringToHGlobalUni(Quote(_agentPath) + " --probe-child " + Quote(pipeName));
+        using var token = DuplicateParentProbeToken(caller);
+        var commandLine = Marshal.StringToHGlobalUni(Quote(_agentPath) + " --probe-child-v2 " + Quote(pipeName));
         var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Desktop = "winsta0\\default" };
         IntPtr environment = IntPtr.Zero;
         ProcessInformation process;
@@ -50,9 +47,9 @@ public sealed partial class WindowsChildSessionAgentLauncher
             if (peer.ProcessId != process.ProcessId || peer.SessionId != caller.SessionId ||
                 !string.Equals(peer.UserSid, caller.UserSid, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("ParentProbePeerMismatch");
-            var bytes = new byte[4];
+            var bytes = new byte[ParentChildSessionProbe.FrameSize];
             await pipe.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
-            return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+            return ParentChildSessionProbe.Decode(bytes);
         }
         finally
         {

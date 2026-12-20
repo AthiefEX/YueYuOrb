@@ -8,7 +8,7 @@ public sealed class SettingsWindowVisualTests
     public void NavigationGroupsAppsWithWheelAndInputAndCaptureWithGeneral()
     {
         var document = XDocument.Load(FindRepoFile("src/FloatDesk.App/Views/SettingsWindow.xaml"));
-        var tabs = document.Descendants().Where(e => e.Name.LocalName == "TabItem").ToArray();
+        var tabs = MainTabs(document).ToArray();
         Assert.Equal(["常规", "悬浮球", "轮盘", "悬浮浏览器", "实时翻译", "音频", "亮度", "桌面分身", "关于"],
             tabs.Select(t => (string?)t.Attribute("AutomationProperties.Name")));
         var general = tabs[0].ToString();
@@ -21,10 +21,12 @@ public sealed class SettingsWindowVisualTests
     }
 
     [Fact]
-    public void NavigationUsesStableBorderThicknessAndSingleRowItemsHost()
+    public void NavigationUsesStableBorderThicknessAndVerticalItemsHost()
     {
         var document = XDocument.Load(FindRepoFile("src/FloatDesk.App/Resources/SettingsWindowResources.xaml"));
         Assert.Contains(document.Descendants(), e => e.Name.LocalName == "StackPanel" &&
+            (string?)e.Attribute("IsItemsHost") == "True" && (string?)e.Attribute("Orientation") == "Vertical");
+        Assert.Contains(document.Descendants(), e => e.Name.LocalName == "WrapPanel" &&
             (string?)e.Attribute("IsItemsHost") == "True" && (string?)e.Attribute("Orientation") == "Horizontal");
         var background = document.Descendants().Single(e => (string?)e.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml")) == "NavigationItemBackground");
         Assert.Equal("1", (string?)background.Attribute("BorderThickness"));
@@ -138,10 +140,7 @@ public sealed class SettingsWindowVisualTests
     {
         var document = XDocument.Load(FindRepoFile(
             "src/FloatDesk.App/Views/SettingsWindow.xaml"));
-        var tabs = document
-            .Descendants()
-            .Where(element => element.Name.LocalName == "TabItem")
-            .ToArray();
+        var tabs = MainTabs(document).ToArray();
 
         Assert.Equal(9, tabs.Length);
         foreach (var tab in tabs)
@@ -192,9 +191,7 @@ public sealed class SettingsWindowVisualTests
                         "Name",
                         "http://schemas.microsoft.com/winfx/2006/xaml")) ==
                 "SettingsTabControl");
-        var tabs = document.Descendants()
-            .Where(element => element.Name.LocalName == "TabItem")
-            .ToArray();
+        var tabs = MainTabs(document).ToArray();
 
         Assert.Equal(
             "{StaticResource NavigationTabItemStyle}",
@@ -329,7 +326,8 @@ public sealed class SettingsWindowVisualTests
         var iconColumn = launcherGrid
             .Descendants()
             .Single(element =>
-                element.Name.LocalName == "DataGridTemplateColumn");
+                element.Name.LocalName == "DataGridTemplateColumn" &&
+                element.Descendants().Any(child => child.Name.LocalName == "LauncherIconView"));
         var icon = iconColumn
             .Descendants()
             .Single(element =>
@@ -406,7 +404,7 @@ public sealed class SettingsWindowVisualTests
         var license = File.ReadAllText(FindRepoFile("LICENSE")).TrimStart();
 
         Assert.Contains(
-            "月语悬浮球 1.4.0",
+            "AboutVersionText",
             xaml,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -469,8 +467,7 @@ public sealed class SettingsWindowVisualTests
     [Fact]
     public void AppRuntimeSharesTranslationServicesAndDispatchesLifecycle()
     {
-        var source = File.ReadAllText(FindRepoFile(
-            "src/FloatDesk.App/AppRuntime.cs"));
+        var source = ReadTranslationIntegration();
 
         foreach (var integration in new[]
                  {
@@ -514,8 +511,7 @@ public sealed class SettingsWindowVisualTests
     [Fact]
     public void AppRuntimeSubtitleRoutesForceFreshRegionSelection()
     {
-        var source = File.ReadAllText(FindRepoFile(
-            "src/FloatDesk.App/AppRuntime.cs"));
+        var source = ReadTranslationIntegration();
         var compact = string.Join(
             " ",
             source.Split(
@@ -523,7 +519,7 @@ public sealed class SettingsWindowVisualTests
                 StringSplitOptions.RemoveEmptyEntries));
 
         Assert.Contains(
-            "case HotkeyAction.ToggleSubtitles: _ = ToggleSubtitlesAsync();",
+            "[HotkeyAction.ToggleSubtitles] = () => _ = ToggleSubtitlesAsync()",
             compact,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -550,8 +546,7 @@ public sealed class SettingsWindowVisualTests
     [Fact]
     public void AppRuntimeWiresSubtitleTrayCommands()
     {
-        var source = File.ReadAllText(FindRepoFile(
-            "src/FloatDesk.App/AppRuntime.cs"));
+        var source = ReadTranslationIntegration();
         var compact = string.Join(
             " ",
             source.Split(
@@ -637,6 +632,18 @@ public sealed class SettingsWindowVisualTests
             return compact[start..end];
         }
     }
+
+    private static string ReadTranslationIntegration() =>
+        File.ReadAllText(FindRepoFile("src/FloatDesk.App/AppRuntime.cs")) + "\n" +
+        File.ReadAllText(FindRepoFile("src/FloatDesk.App/Modules/AppRuntime.Features.cs")) + "\n" +
+        File.ReadAllText(FindRepoFile("src/FloatDesk.App/Translation/AppRuntime.Translation.cs")) + "\n" +
+        File.ReadAllText(FindRepoFile("src/FloatDesk.App/Coordination/AppRuntime.Capture.cs")) + "\n" +
+        File.ReadAllText(FindRepoFile("src/FloatDesk.App/Modules/AppRuntime.InputLock.cs"));
+
+    private static IEnumerable<XElement> MainTabs(XDocument document) =>
+        document.Descendants()
+            .Single(element => (string?)element.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml")) == "SettingsTabControl")
+            .Elements().Where(element => element.Name.LocalName == "TabItem");
 
     private static string FindRepoFile(string relativePath)
     {

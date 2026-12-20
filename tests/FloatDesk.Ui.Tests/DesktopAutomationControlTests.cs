@@ -83,7 +83,8 @@ public sealed class DesktopAutomationControlTests
         var registry=trustedConnection?new AutomationConnectionRegistry(settings,(caller,name)=>
         {observedCaller=caller.ProcessId;return new("stdio-client",name,"C:\\Synthetic\\client.exe",new string('a',64),false,DateTimeOffset.UtcNow);}):null;
         if(registry is not null)registry.ConfirmationRequested+=client=>registry.SetEnabledAsync(client.Id,true,CancellationToken.None).GetAwaiter().GetResult();
-        using var control = new DesktopAutomationControlHandler(settings, service,registry);
+        using var product = new FloatDesk.App.ProductOperationService((_, _) => Task.FromResult(new DesktopSessionControlResponse(true,null,null,null,null,null,null,null,null) {DataJson="{\"fixture\":true}"}));
+        using var control = new DesktopAutomationControlHandler(settings, service,registry,product);
         var pipeName = "yueyu-mcp-test-" + Guid.NewGuid().ToString("N");
         await using var server = new FloatDesk.Windows.DesktopSessions.DesktopSessionControlServer(control, pipeName);
         server.Start();
@@ -129,6 +130,21 @@ public sealed class DesktopAutomationControlTests
             await process.StandardInput.WriteLineAsync("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
             var tools = await Rpc("tools/list",new {}); // Any notification response would make the ID assertion fail.
             Assert.True(tools.GetProperty("tools").GetArrayLength() >= 12);
+            Assert.Contains(tools.GetProperty("tools").EnumerateArray(), item => item.GetProperty("name").GetString() == "product_execute");
+            var productId = Guid.NewGuid();
+            var productReply = await Tool("product_execute", new { action="capabilities",environmentId=GlobalTaskTarget.Id,runId=productId });
+            if (!trustedConnection) Assert.Equal("ProductControlUnavailable", productReply.GetProperty("errorCode").GetString());
+            else
+            {
+                Assert.True(productReply.GetProperty("success").GetBoolean());
+                for (var attempt = 0; attempt < 100; attempt++)
+                {
+                    var status = await Tool("product_status", new { runId=productId });
+                    if(status.GetProperty("runOutcome").GetString()=="Succeeded") break;
+                    await Task.Delay(10,timeout.Token);
+                }
+                Assert.Equal("Succeeded", product.Status(productId).RunOutcome);
+            }
             var listing = await Tool("environments_list",new {});
             Assert.Equal(settings.Current.DesktopSessions.Environments[0].Id,listing.GetProperty("environments")[0].GetProperty("id").GetGuid());
             var task = Sample(settings) with { Rules="persist through real IPC", Scripts=[DesktopTaskScript.Create("probe.ps1","Get-Date | Out-Null")] };

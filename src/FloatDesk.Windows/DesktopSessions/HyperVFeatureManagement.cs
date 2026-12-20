@@ -9,10 +9,85 @@ public sealed record HyperVFeatureStatus(
     bool HypervisorRunning,
     bool ManagementToolsAvailable,
     bool RestartRequired,
-    string? Detail);
+    string? Detail)
+{
+    public int FeatureQueryExitCode { get; init; }
+    public int BootQueryExitCode { get; init; }
+    public bool QueriesSucceeded => FeatureQueryExitCode == 0 && BootQueryExitCode == 0;
+}
 
 public static class HyperVFeatureManagement
 {
+    public static ProcessStartInfo CreateServiceStartCommand()
+    {
+        var command = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+        { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand" }) command.ArgumentList.Add(argument);
+        command.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(
+            "$ErrorActionPreference='Stop';try{$s=Get-Service vmms -ErrorAction Stop;if($s.Status -ne 'Running'){Start-Service vmms -ErrorAction Stop};$s=Get-Service vmms;if($s.Status -ne 'Running'){exit 1062};exit 0}catch{exit 51005}")));
+        return command;
+    }
+
+    // A fixed script, with no user-supplied arguments, keeps all feature operations under one UAC.
+    public static ProcessStartInfo CreatePreparationCommand(bool captureProgress = false)
+    {
+        var command = new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+            UseShellExecute = !captureProgress,
+            Verb = captureProgress ? "" : "runas",
+            CreateNoWindow = captureProgress,
+            RedirectStandardOutput = captureProgress,
+            RedirectStandardError = captureProgress,
+            WindowStyle = ProcessWindowStyle.Hidden
+        };
+        command.ArgumentList.Add("-NoLogo");
+        command.ArgumentList.Add("-NoProfile");
+        command.ArgumentList.Add("-NonInteractive");
+        command.ArgumentList.Add("-EncodedCommand");
+        command.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(PreparationScript)));
+        if (captureProgress) command.StandardOutputEncoding = System.Text.Encoding.UTF8;
+        return command;
+    }
+
+    internal const string PreparationScript = """
+        $ErrorActionPreference='Stop'
+        [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+        $failureCode=51001
+        try {
+            # Check feature support before changing this computer. Never emulate Hyper-V on Home.
+            $role=Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -ErrorAction Stop
+            if($null -eq $role){exit 50}
+            $restart=$role.State -eq 'EnablePending'
+            foreach($feature in @('Microsoft-Hyper-V-All','Microsoft-Hyper-V-Tools-All','Microsoft-Hyper-V-Management-PowerShell')) {
+                $failureCode=51002
+                $stage=switch($feature){'Microsoft-Hyper-V-All'{'Role'} 'Microsoft-Hyper-V-Tools-All'{'Tools'} default{'PowerShell'}}
+                Write-Output "STAGE:$stage"
+                & "$env:SystemRoot\System32\dism.exe" /English /Online /Enable-Feature "/FeatureName:$feature" /All /NoRestart | ForEach-Object {
+                    if([string]$_ -match '(\d+(?:\.\d+)?)\s*%'){Write-Output "PROGRESS:${stage}:$($matches[1])"}
+                }
+                $result=$LASTEXITCODE
+                if($result -eq 3010){$restart=$true}
+                elseif($result -ne 0){exit $result}
+                if((Get-WindowsOptionalFeature -Online -FeatureName $feature -ErrorAction Stop).State -eq 'EnablePending'){$restart=$true}
+            }
+            $failureCode=51003
+            Write-Output 'STAGE:Boot'
+            & "$env:SystemRoot\System32\bcdedit.exe" /set '{current}' hypervisorlaunchtype auto
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            if($restart){exit 3010}
+            $failureCode=51004
+            Write-Output 'STAGE:Verify'
+            Import-Module Hyper-V -ErrorAction Stop
+            Get-Command Get-VM,Get-VMSwitch,New-VM -ErrorAction Stop | Out-Null
+            # Do not change networks, existing VMs or unrelated Windows services.
+            $failureCode=51005
+            $service=Get-Service vmms -ErrorAction Stop
+            if($service.Status -ne 'Running'){Start-Service vmms -ErrorAction Stop}
+            exit 0
+        } catch { exit $failureCode }
+        """;
+
     public static ProcessStartInfo CreateCommand(bool enable)
     {
         var command = new ProcessStartInfo
@@ -194,7 +269,7 @@ public static class HyperVFeatureManagement
             managementTools.ExitCode == 0 &&
                 ParseManagementToolsAvailable(managementTools.Output),
             restartRequired,
-            detail);
+            detail) { FeatureQueryExitCode = feature.ExitCode, BootQueryExitCode = boot.ExitCode };
     }
 
     public static HyperVFeatureOperationResult ClassifyExitCode(int exitCode) =>

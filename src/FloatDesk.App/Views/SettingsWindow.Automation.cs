@@ -18,13 +18,13 @@ public partial class SettingsWindow
         var taskContent=(FrameworkElement)taskFold.Content;
         taskFold.Content=null;
         ((Panel)taskFold.Parent).Children.Remove(taskFold);
-        var automationRoot=new StackPanel{Margin=new Thickness(28,16,28,24),MaxWidth=1080};
+        var automationRoot=new StackPanel{Margin=new Thickness(20,12,20,20),MaxWidth=1080};
         var clientCard=Card();var clients=new StackPanel();
         clients.Children.Add(SectionTitle("外部 agent 连接"));
         clients.Children.Add(Description("信任后可控制主桌面、分身和虚拟机，并保存可直接生效的任务。未确认或取消的连接可在此开启；关闭只撤销后续外部操作，不停用已保存任务。"));
         _automationClientRows=new StackPanel();clients.Children.Add(new ScrollViewer{Content=_automationClientRows,MaxHeight=220,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});clientCard.Child=clients;
         automationRoot.Children.Add(clientCard);automationRoot.Children.Add(taskContent);
-        _automationSettingsTab=new TabItem{Header="自动任务",Style=(Style)FindResource("NavigationTabItemStyle"),
+        _automationSettingsTab=new TabItem{Header=NavigationHeader("自动任务", "\uE823"),Style=(Style)FindResource("NavigationTabItemStyle"),
             Content=new ScrollViewer{Content=automationRoot,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled}};
         AutomationProperties.SetName(_automationSettingsTab,"自动任务");
         SettingsTabControl.Items.Insert(SettingsTabControl.Items.IndexOf(DesktopSessionsSettingsTab)+1,_automationSettingsTab);
@@ -36,10 +36,11 @@ public partial class SettingsWindow
             status.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding(nameof(TextBlock.Text)){Source=_desktopSessionStatus});
             activity.Children.Add(status);activity.Children.Add(Description("最近运行记录（所有任务目标）"));
             _automationActivityList=new ListBox{Height=180,Style=(Style)FindResource("ToolWindowListBoxStyle")};
-            activity.Children.Add(_automationActivityList);AddCategory(editorTabs,"运行记录",activity);
+            activity.Children.Add(_automationActivityList);AddCategory(editorTabs,"运行记录",activity,scroll:false);
         }
         RefreshAutomationClients();
         _settings.Changed+=OnAutomationSettingsChanged;
+        Closed += (_, _) => _settings.Changed -= OnAutomationSettingsChanged;
     }
 
     private void OnAutomationSettingsChanged(AppSettings settings)
@@ -101,11 +102,86 @@ public partial class SettingsWindow
         if(_automationClientRows.Children.Count==0)_automationClientRows.Children.Add(Description("暂无连接。外部 agent 连接月语 MCP 后会出现在这里。"));
     }
 
-    private TabControl CategoryTabs()=>new(){Style=(Style)FindResource("SettingsTabControlStyle"),Margin=new Thickness(0,8,0,0)};
-    private void AddCategory(TabControl tabs,string title,UIElement content)
+    private TabControl CategoryTabs() => new() { Style = (Style)FindResource("SettingsSegmentedTabControlStyle") };
+
+    private void AddCategory(TabControl tabs, string title, UIElement content, bool scroll = true)
     {
-        tabs.Items.Add(new TabItem{Header=title,Style=(Style)FindResource("NavigationTabItemStyle"),
-            Content=new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Padding=new Thickness(0,10,4,0)}});
+        var body = CategoryContent(content);
+        if (scroll && body is Border card && card.VerticalAlignment == VerticalAlignment.Stretch)
+            card.VerticalAlignment = VerticalAlignment.Top;
+        var tab = new TabItem
+        {
+            Header = title,
+            Style = (Style)FindResource("SettingsSegmentedTabItemStyle"),
+            Content = scroll && body is not TabControl
+                ? new ScrollViewer
+                {
+                    Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 6, 4, 0)
+                }
+                : body
+        };
+        AutomationProperties.SetName(tab, title);
+        tabs.Items.Add(tab);
+    }
+
+    private Border SettingsGroup(UIElement body)
+    {
+        var card = Card();
+        card.Child = body;
+        return card;
+    }
+
+    private static MenuItem MenuAction(string text, RoutedEventHandler action, bool danger = false)
+    {
+        var item = new MenuItem { Header = text };
+        if (danger) item.SetResourceReference(ForegroundProperty, "SettingsDangerBrush");
+        item.Click += action;
+        return item;
+    }
+
+    private Button ActionMenu(string text, string label, params MenuItem[] items)
+    {
+        var menu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        foreach (var item in items) menu.Items.Add(item);
+        var button = Button(text, (_, _) => { menu.IsOpen = true; });
+        button.ContextMenu = menu;
+        menu.PlacementTarget = button;
+        AutomationProperties.SetName(button, label);
+        button.ToolTip = label;
+        return button;
+    }
+
+    private static Border StatusBadge(TextBlock label, string tone)
+    {
+        var badge = new Border
+        {
+            Child = label, CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 3, 8, 3),
+            Margin = new Thickness(0, 0, 7, 4), VerticalAlignment = VerticalAlignment.Center
+        };
+        SetStatusBadgeTone(badge, label, tone);
+        return badge;
+    }
+
+    private static void SetStatusBadgeTone(Border badge, TextBlock label, string tone)
+    {
+        label.Opacity = 1;
+        label.SetResourceReference(ForegroundProperty, "Settings" + tone + "Brush");
+        badge.SetResourceReference(Border.BackgroundProperty, "Settings" + tone + "SoftBrush");
+    }
+
+    /// <summary>
+    /// The body of a page, with any scroll host of its own removed. A page that brings its own host
+    /// would nest two of them; the inner one is measured with unlimited height, so it has nothing to
+    /// scroll and still claims the wheel notch. The page then looks scrollable but ignores the mouse
+    /// wheel everywhere, which is exactly what happened to the orb page.
+    /// </summary>
+    internal static UIElement CategoryContent(UIElement content)
+    {
+        if(content is not ScrollViewer nested||nested.Content is not UIElement page)
+            return content;
+        nested.Content=null;
+        return page;
     }
     private void ConvertExpanderGroups(DependencyObject root)
     {
@@ -118,7 +194,7 @@ public partial class SettingsWindow
                 foreach(var fold in folds)
                 {
                     var content=fold.Content as UIElement;fold.Content=null;panel.Children.Remove(fold);
-                    if(content is not null)AddCategory(tabs,fold.Header?.ToString()??"设置",content);
+                    if(content is not null)AddCategory(tabs,fold.Header?.ToString()??"设置",content,scroll:false);
                 }
                 panel.Children.Insert(index,tabs);
             }
@@ -130,17 +206,19 @@ public partial class SettingsWindow
         var orb=SettingsTabControl.Items.OfType<TabItem>().First(tab=>AutomationProperties.GetName(tab)=="悬浮球");
         var orbContent=(UIElement)orb.Content;var wheelContent=(UIElement)WheelSettingsTab.Content;
         orb.Content=null;WheelSettingsTab.Content=null;SettingsTabControl.Items.Remove(WheelSettingsTab);
-        var merged=CategoryTabs();AddCategory(merged,"悬浮球",orbContent);
+        if (orbContent is ScrollViewer { Content: FrameworkElement orbBody }) orbBody.Margin = new Thickness(0);
+        var merged=CategoryTabs();merged.Margin=new Thickness(20,12,20,20);AddCategory(merged,"悬浮球",orbContent);
         if(wheelContent is ScrollViewer wheelScroll&&wheelScroll.Content is StackPanel wheelSections)
         {
-            var sections=wheelSections.Children.OfType<FrameworkElement>().ToArray();
-            var wheelCombined=new StackPanel{Margin=new Thickness(28,16,28,24),MaxWidth=1080};
-            for(var index=0;index<sections.Length;index++)
+            var sections = wheelSections.Children.OfType<FrameworkElement>().ToArray();
+            var wheelPage = new StackPanel { MaxWidth = 1080 };
+            foreach (var section in sections)
             {
-                var section=sections[index];wheelSections.Children.Remove(section);
-                wheelCombined.Children.Add(section);
+                wheelSections.Children.Remove(section);
+                if (!ReferenceEquals(section, LauncherDropSurface)) wheelPage.Children.Add(section);
             }
-            AddCategory(merged,"轮盘与快捷应用",wheelCombined);
+            AddCategory(merged, "轮盘", wheelPage);
+            AddCategory(merged, "快捷应用", LauncherDropSurface);
         }
         else AddCategory(merged,"轮盘与快捷应用",wheelContent);
         orb.Content=merged;
@@ -151,19 +229,14 @@ public partial class SettingsWindow
             if(tab==_automationSettingsTab||tab==DesktopSessionsSettingsTab||tab==orb)continue;
             if(tab.Content is not ScrollViewer scroll||scroll.Content is not StackPanel stack)continue;
             var sections=stack.Children.OfType<FrameworkElement>().ToArray();if(sections.Length<2)continue;
-            var categories=CategoryTabs();categories.Margin=new Thickness(28,16,28,24);
+            var categories=CategoryTabs();categories.Margin=new Thickness(20,12,20,20);
             foreach(var section in sections)
             {
-                var title=LogicalDescendants(section).OfType<TextBlock>().FirstOrDefault(text=>text.Style==FindResource("SettingsSectionTitleStyle"))?.Text??"设置";
-                stack.Children.Remove(section);AddCategory(categories,title,section);
+                var title=LogicalDescendants(section).OfType<TextBlock>().FirstOrDefault(text=>text.Style==FindResource("SettingsSectionTitleStyle"))?.Text??
+                    (AutomationProperties.GetName(tab)=="关于"?"关于":"设置");
+                stack.Children.Remove(section);section.Margin=new Thickness(0);AddCategory(categories,title,section);
             }
             scroll.Content=null;tab.Content=categories;
-        }
-        foreach(var title in new[]{"悬浮浏览器","实时翻译","音频","亮度"})
-        {
-            var moved=SettingsTabControl.Items.OfType<TabItem>().FirstOrDefault(tab=>AutomationProperties.GetName(tab)==title);
-            if(moved?.Content is not UIElement content)continue;
-            moved.Content=null;SettingsTabControl.Items.Remove(moved);AddCategory(merged,title,content);
         }
         // Keep the desktop's primary enable controls visible; replace its old
         // install/diagnostic folds with horizontal categories.
@@ -173,11 +246,11 @@ public partial class SettingsWindow
             foreach(var fold in _desktopFoldedSections.Where(fold=>fold.Parent==desktopRoot).ToArray())
             {
                 var content=fold.Content as UIElement;fold.Content=null;desktopRoot.Children.Remove(fold);
-                if(content is not null)AddCategory(categories,fold.Header?.ToString()??"设置",content);
+                if(content is not null)AddCategory(categories,fold.Header?.ToString()??"设置",content,scroll:false);
             }
             if(desktopRoot.Children.OfType<Grid>().FirstOrDefault() is {} environments)
             {
-                desktopRoot.Children.Remove(environments);AddCategory(categories,"本地分身与虚拟机",environments);
+                desktopRoot.Children.Remove(environments);AddCategory(categories,"本地分身与虚拟机",environments,scroll:false);
                 var first=categories.Items[categories.Items.Count-1];categories.Items.RemoveAt(categories.Items.Count-1);categories.Items.Insert(0,first);categories.SelectedIndex=0;
             }
             desktopRoot.Children.Insert(1,categories);

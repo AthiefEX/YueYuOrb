@@ -4,6 +4,49 @@ namespace FloatDesk.Windows.Tests;
 
 public sealed class HyperVFeatureManagementTests
 {
+    [Fact]
+    public void ProgressCaptureUsesRedirectedFixedCommandWithoutAdditionalElevation()
+    {
+        var command = HyperVFeatureManagement.CreatePreparationCommand(captureProgress: true);
+        Assert.False(command.UseShellExecute);
+        Assert.True(command.RedirectStandardOutput);
+        Assert.True(command.RedirectStandardError);
+        var script = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(command.ArgumentList.Last()));
+        Assert.Contains("PROGRESS:", script);
+        Assert.DoesNotContain("/Quiet", script);
+        Assert.Contains("/NoRestart", script);
+    }
+    [Fact]
+    public void OneAuthorizationPreparesRoleToolsAndBootWithoutRestart()
+    {
+        var command = HyperVFeatureManagement.CreatePreparationCommand();
+        Assert.Equal("runas", command.Verb);
+        Assert.True(command.UseShellExecute);
+        Assert.Contains("-NonInteractive", command.ArgumentList);
+        var encoded = command.ArgumentList.Last();
+        var script = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(encoded));
+        Assert.Contains("Microsoft-Hyper-V-All", script);
+        Assert.Contains("Microsoft-Hyper-V-Management-PowerShell", script);
+        Assert.Contains("Microsoft-Hyper-V-Tools-All", script);
+        Assert.Contains("/NoRestart", script);
+        Assert.Contains("hypervisorlaunchtype auto", script);
+        Assert.Contains("3010", script);
+        Assert.Contains("Get-WindowsOptionalFeature", script);
+        Assert.DoesNotContain("Restart-Computer", script);
+        Assert.DoesNotContain("ExecutionPolicy Unrestricted", script);
+    }
+
+    [Fact]
+    public void PreparationKeepsRestartResultAfterSuccessfulRecheck()
+    {
+        var status = new HyperVFeatureStatus(true, true, true, true, false, null);
+        Assert.False(HyperVPreparationPolicy.CanContinue(3010, status));
+        Assert.False(HyperVPreparationPolicy.CanContinue(5, status));
+        Assert.True(HyperVPreparationPolicy.CanContinue(0, status));
+        Assert.False(HyperVPreparationPolicy.CanContinue(0, status with { ManagementToolsAvailable = false }));
+        Assert.False(HyperVPreparationPolicy.CanContinue(0, status with { HypervisorRunning = false }));
+    }
+
     [Theory]
     [InlineData(0, true, false)]
     [InlineData(3010, true, true)]

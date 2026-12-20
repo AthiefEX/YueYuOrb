@@ -1,6 +1,7 @@
 using FloatDesk.Core.Contracts;
 using FloatDesk.Core.Models;
 using FloatDesk.Windows.DesktopSessions;
+using FloatDesk.Infrastructure.Diagnostics;
 
 namespace FloatDesk.App.DesktopSessions;
 
@@ -41,6 +42,12 @@ public sealed class DesktopSessionApplicationService :
     private readonly IDesktopSessionExecutionHost? _host;
     private readonly DesktopTaskScheduler _scheduler;
     private readonly TimeProvider _timeProvider;
+    /// <summary>
+    /// Writes a failure to the app log. A start that fails only shows a status line today, which is gone
+    /// as soon as the window is closed; the log is what a user is asked for when they report it.
+    /// </summary>
+    private readonly Action<string, IReadOnlyDictionary<string, object?>?>? _log;
+    private readonly IncidentArchive? _incidents;
     private readonly object _sync = new();
     private readonly object _activitySync = new();
     private readonly Queue<string> _activity = new();
@@ -52,9 +59,13 @@ public sealed class DesktopSessionApplicationService :
         Func<AppSettings> getSettings,
         IDesktopTaskExecutionLedger ledger,
         IDesktopSessionExecutionHost? host = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Action<string, IReadOnlyDictionary<string, object?>?>? log = null,
+        IncidentArchive? incidents = null)
     {
         ArgumentNullException.ThrowIfNull(getSettings);
+        _log = log;
+        _incidents = incidents;
         _getSettings = () =>
         {
             var settings = getSettings();
@@ -94,9 +105,31 @@ public sealed class DesktopSessionApplicationService :
                 cancellationToken).ConfigureAwait(false);
             if (status.Success)
             {
+                Log("desktop-session.start.verified", new Dictionary<string, object?>
+                {
+                    ["environmentId"] = environmentId, ["backend"] = environment.Backend.ToString(),
+                    ["ready"] = _host.IsEnvironmentReady(environmentId), ["stage"] = "ActualStartReadback"
+                });
                 _ = await ProcessEnvironmentReadyAsync(
                     environmentId,
                     cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await ArchiveStartFailureAsync(status.ErrorCode ?? "StartFailed", status.Stage ?? "StartEnvironment", environment.Backend, cancellationToken).ConfigureAwait(false);
+                Log("desktop-session.start.failed", new Dictionary<string, object?>
+                {
+                    ["environmentId"] = environmentId,
+                    ["backend"] = environment.Backend.ToString(),
+                    ["errorCode"] = status.ErrorCode??"StartFailed",
+                    ["stage"] = status.Stage??"StartEnvironment",
+                    ["win32Error"] = status.NativeErrorCode,
+                    ["parentSessionNumber"] = status.ParentProbe?.ParentSessionId,
+                    ["observedSessionNumber"] = status.ParentProbe?.ChildSessionId,
+                    ["requestedSessionNumber"] = status.RequestedSessionId,
+                    ["probePresent"] = status.ParentProbe?.Present,
+                    ["message"] = status.Message
+                });
             }
 
             AddActivity(
@@ -111,10 +144,41 @@ public sealed class DesktopSessionApplicationService :
         }
         catch (Exception exception)
         {
+            await ArchiveStartFailureAsync(exception is DesktopSessionOperationException known ? known.Code : exception.GetType().Name,
+                exception is DesktopSessionOperationException stagedError ? stagedError.Stage : "StartEnvironment", environment.Backend, CancellationToken.None).ConfigureAwait(false);
+            Log("desktop-session.start.failed", new Dictionary<string, object?>
+            {
+                ["environmentId"] = environmentId,
+                ["backend"] = environment.Backend.ToString(),
+                ["errorType"] = exception.GetType().Name,
+                ["errorCode"] = exception is DesktopSessionOperationException operation?operation.Code:exception.GetType().Name,
+                ["stage"] = exception is DesktopSessionOperationException staged?staged.Stage:"StartEnvironment",
+                ["win32Error"] = exception is DesktopSessionOperationException native?native.NativeErrorCode:0,
+                ["parentSessionNumber"] = (exception as DesktopSessionOperationException)?.ParentProbe?.ParentSessionId,
+                ["observedSessionNumber"] = (exception as DesktopSessionOperationException)?.ParentProbe?.ChildSessionId,
+                ["requestedSessionNumber"] = (exception as DesktopSessionOperationException)?.RequestedSessionId,
+                ["message"] = exception.Message
+            });
             AddActivity(
                 $"环境启动异常：{environment.Name}（{exception.GetType().Name}）");
-            return new(false, $"环境启动失败：{exception.Message}");
+            return new(false, $"环境启动失败：{exception.Message}")
+            {
+                ErrorCode = exception is DesktopSessionOperationException failure ? failure.Code : exception.GetType().Name,
+                NativeErrorCode = exception is DesktopSessionOperationException failureNative ? failureNative.NativeErrorCode : 0
+            };
         }
+    }
+
+    private async Task ArchiveStartFailureAsync(string code, string stage, DesktopSessionBackendKind backend, CancellationToken token)
+    {
+        if (_incidents is null) return;
+        try
+        {
+            var id = await _incidents.RecordAsync(DiagnosticLogPolicy.EventName(code), DiagnosticLogPolicy.EventName(stage), "Unknown", null, token).ConfigureAwait(false);
+            await _incidents.AppendAsync(id, "EnvironmentStart", backend.ToString(), "Failed", null, token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        { Log("desktop-session.incident.failed", new Dictionary<string, object?> { ["errorType"] = error.GetType().Name }); }
     }
 
     public async Task<DesktopSessionActionStatus> StopEnvironmentAsync(
@@ -568,6 +632,20 @@ public sealed class DesktopSessionApplicationService :
             while (_activity.Count >= MaximumActivityEntries)
                 _activity.Dequeue();
             _activity.Enqueue(message);
+        }
+    }
+
+    /// <summary>
+    /// Diagnostics must never break an action, so a logger that throws is simply ignored.
+    /// </summary>
+    private void Log(string eventName, IReadOnlyDictionary<string, object?> properties)
+    {
+        try
+        {
+            _log?.Invoke(eventName, properties);
+        }
+        catch (Exception)
+        {
         }
     }
 

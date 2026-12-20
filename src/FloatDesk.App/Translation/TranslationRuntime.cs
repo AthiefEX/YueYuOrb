@@ -103,7 +103,7 @@ public sealed class TranslationRuntime : IDisposable
                 ocr,
                 regionCapture,
                 host,
-                CurrentOcrLanguage);
+                CurrentOcrLanguage, code => EnvironmentIssueReported?.Invoke(code));
         }
         if (ocr is not null && regionCapture is not null)
         {
@@ -132,6 +132,7 @@ public sealed class TranslationRuntime : IDisposable
         _subtitleController?.IsPaused == true;
 
     public event Action? SubtitleStateChanged;
+    public event Action<string>? EnvironmentIssueReported;
 
     public void ApplySettings(AppSettings settings)
     {

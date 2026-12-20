@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
+using FloatDesk.App.ViewModels;
 using FloatDesk.Core.Models;
 using FloatDesk.Infrastructure.Settings;
 
@@ -12,6 +13,14 @@ public partial class SettingsWindow
     private TextBlock _userDataStatus = null!;
     private TextBlock _backgroundStatus = null!;
     private bool _userDataBusy;
+
+    private sealed record WindowBackgroundOption(
+        string Target, string Title, string EnabledProperty, string OpacityProperty,
+        Action<SettingsViewModel, bool> SetEnabled);
+
+    private static readonly WindowBackgroundOption AssistantBackgroundOption = new(
+        "assistant", "AI 助手", nameof(SettingsViewModel.AssistantBackgroundEnabled),
+        nameof(SettingsViewModel.AssistantBackgroundOpacityPercent), (model, enabled) => model.AssistantBackgroundEnabled = enabled);
 
     private void InitializeUserDataAndBackgroundSettings()
     {
@@ -41,12 +50,13 @@ public partial class SettingsWindow
         })));
         _backgroundStatus = Description("选择图片后可以自由框选裁切；图片更换后立即生效。");
         panel.Children.Add(_backgroundStatus);
+        panel.Children.Add(CreateWindowBackgroundSettings());
         var backgroundCard = Card(); backgroundCard.Child = panel;
         AppendToGeneralCategory(categories, "启动与外观", backgroundCard);
         panel = new StackPanel();
         panel.Children.Add(SectionTitle("普通用户数据"));
         panel.Children.Add(Description("备份普通配置、笔记、图片、收藏书签和助手聊天/素材/记忆。不包含密钥/密码库、录音、网页登录状态、机器证书、虚拟机磁盘与虚拟机配置。导入和删除在下次启动时执行，不自动重启，也不停止当前虚拟机。导入的助手和本地/全局任务默认关闭，助手操作权限清零。"));
-        panel.Children.Add(ButtonRow(Button("导出用户数据", OnExportUserData), Button("导入用户数据", OnImportUserData), Button("删除用户数据", OnDeleteUserData)));
+        panel.Children.Add(ButtonRow(Button("导出用户数据", OnExportUserData), Button("导入用户数据", OnImportUserData), Button("删除用户数据", OnDeleteUserData, "DangerActionButtonStyle")));
         _userDataStatus = Description("导入/删除前请先导出备份。密钥、网页登录状态和虚拟机相关数据保持不变。");
         if (File.Exists(Path.Combine(_paths.Root, "user-maintenance", "failed.json")))
             _userDataStatus.Text = "上次导入或删除未完成，已停止自动重试。请保留 user-maintenance 文件夹，检查备份后重新操作。";
@@ -89,6 +99,125 @@ public partial class SettingsWindow
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException or NotSupportedException)
         { _backgroundStatus.Text = "图片无法使用：" + error.Message; }
+    }
+
+    private StackPanel CreateWindowBackgroundSettings()
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 20, 0, 0) };
+        panel.Children.Add(SectionTitle("独立悬浮窗背景"));
+        var target = new ComboBox
+        {
+            ItemsSource = new WindowBackgroundOption[]
+            {
+                AssistantBackgroundOption,
+                new("notes", "记事本", nameof(SettingsViewModel.NotesBackgroundEnabled),
+                    nameof(SettingsViewModel.NotesBackgroundOpacityPercent), (model, enabled) => model.NotesBackgroundEnabled = enabled),
+                new("browser", "悬浮浏览器", nameof(SettingsViewModel.BrowserBackgroundEnabled),
+                    nameof(SettingsViewModel.BrowserBackgroundOpacityPercent), (model, enabled) => model.BrowserBackgroundEnabled = enabled)
+            },
+            DisplayMemberPath = nameof(WindowBackgroundOption.Title),
+            Width = 220,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 8, 0, 0)
+        };
+        target.SetResourceReference(StyleProperty, "SettingsComboBoxStyle");
+        AutomationProperties.SetName(target, "独立背景目标窗口");
+        panel.Children.Add(target);
+
+        var enabled = new CheckBox { Content = "启用独立背景", Margin = new Thickness(0, 12, 0, 8) };
+        enabled.SetResourceReference(StyleProperty, "ToggleSwitchStyle");
+        panel.Children.Add(enabled);
+        var opacity = new Slider
+        {
+            Minimum = 0, Maximum = 100, Width = 300, HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 8, 0, 8)
+        };
+        opacity.SetResourceReference(StyleProperty, "SettingsSliderStyle");
+        AutomationProperties.SetName(opacity, "独立背景不透明度");
+        panel.Children.Add(Description("独立背景不透明度（0%–100%，应用后生效）。关闭独立背景时跟随全局背景。"));
+        panel.Children.Add(opacity);
+
+        var status = Description(string.Empty);
+        panel.Children.Add(ButtonRow(
+            Button("选择并裁切图片", async (_, _) =>
+            {
+                if (target.SelectedItem is not WindowBackgroundOption option) return;
+                panel.IsEnabled = false;
+                try { RefreshStatus(await ChooseWindowBackgroundAsync(option, opacity.Value)); }
+                finally { panel.IsEnabled = true; }
+            }),
+            Button("清除独立背景", async (_, _) =>
+            {
+                if (target.SelectedItem is not WindowBackgroundOption option) return;
+                panel.IsEnabled = false;
+                try
+                {
+                    var saved = await SaveWindowBackgroundAsync(option, enabled: false);
+                    RefreshStatus(saved ? "已关闭独立背景。" : "设置未保存，请点击应用重试。");
+                }
+                finally { panel.IsEnabled = true; }
+            })));
+        panel.Children.Add(status);
+
+        void RefreshStatus(string? message = null)
+        {
+            if (target.SelectedItem is not WindowBackgroundOption option) return;
+            var path = ThemeService.WindowBackgroundPath(_paths.Assets, option.Target);
+            var configured = File.Exists(path) ? "已配置独立图片。" : "尚未配置独立图片。";
+            status.Text = message is null ? configured : configured + message;
+        }
+
+        target.SelectionChanged += (_, _) =>
+        {
+            if (target.SelectedItem is not WindowBackgroundOption option) return;
+            enabled.SetBinding(CheckBox.IsCheckedProperty, new Binding(option.EnabledProperty) { Mode = BindingMode.TwoWay });
+            opacity.SetBinding(Slider.ValueProperty, new Binding(option.OpacityProperty) { Mode = BindingMode.TwoWay });
+            RefreshStatus();
+        };
+        status.IsVisibleChanged += (_, e) => { if (e.NewValue is true) RefreshStatus(); };
+        target.SelectedIndex = 0;
+        return panel;
+    }
+
+    private async Task<string?> ChooseWindowBackgroundAsync(WindowBackgroundOption option, double opacityPercent)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp", CheckFileExists = true };
+        if (dialog.ShowDialog(this) != true) return null;
+        try
+        {
+            var crop = new BackgroundCropWindow(dialog.FileName) { Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            if (crop.ShowDialog() != true) return null;
+            crop.Save(ThemeService.WindowBackgroundPath(_paths.Assets, option.Target));
+            return await SaveWindowBackgroundAsync(option, enabled: true, opacity: opacityPercent / 100)
+                ? "独立背景已保存并启用。"
+                : "图片已保存，设置未保存，请点击应用重试。";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or ArgumentException or NotSupportedException or FormatException)
+        {
+            return "图片无法使用：" + error.Message;
+        }
+    }
+
+    private async Task<bool> SaveWindowBackgroundAsync(WindowBackgroundOption option, bool enabled, double? opacity = null)
+    {
+        WindowCustomBackgroundSettings Update(WindowCustomBackgroundSettings window) =>
+            window with { Enabled = enabled, Opacity = opacity ?? window.Opacity };
+
+        CustomBackgroundSettings UpdateTarget(CustomBackgroundSettings background) => option.Target switch
+        {
+            "assistant" => background with { Assistant = Update(background.Assistant) },
+            "notes" => background with { Notes = Update(background.Notes) },
+            "browser" => background with { Browser = Update(background.Browser) },
+            _ => throw new ArgumentOutOfRangeException(nameof(option))
+        };
+
+        option.SetEnabled(_viewModel, enabled);
+        var result = await _settings.UpdateAsync(
+            current => current with { CustomBackground = UpdateTarget(current.CustomBackground) }, CancellationToken.None);
+        if (result.Success)
+            _viewModel.AcceptWindowBackground(UpdateTarget);
+        return result.Success;
     }
 
     private async void OnExportUserData(object sender, RoutedEventArgs e)

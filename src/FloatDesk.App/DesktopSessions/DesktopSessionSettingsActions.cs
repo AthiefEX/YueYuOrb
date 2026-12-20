@@ -2,7 +2,14 @@ namespace FloatDesk.App.DesktopSessions;
 
 public sealed record DesktopSessionActionStatus(
     bool Success,
-    string Message);
+    string Message)
+{
+    public string? ErrorCode { get; init; }
+    public string? Stage { get; init; }
+    public int NativeErrorCode { get; init; }
+    public FloatDesk.Windows.DesktopSessions.ParentChildSessionProbeResult? ParentProbe { get; init; }
+    public uint? RequestedSessionId { get; init; }
+}
 
 public interface IDesktopSessionSettingsActions
 {

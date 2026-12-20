@@ -60,7 +60,7 @@ public static class HyperVGuestAdministration
                 !(operation == GuestAdministrationOperation.QueryAutoLogon && text.Trim().StartsWith("GuestAutoLogonState:", StringComparison.Ordinal)) &&
                 !(operation == GuestAdministrationOperation.QueryBootstrapState && text.Trim().StartsWith("GuestBootstrapState:", StringComparison.Ordinal)) &&
                 !(operation == GuestAdministrationOperation.PrepareAuthenticatedRdp && text.Trim().StartsWith("GuestRdpEndpoint:", StringComparison.Ordinal))))
-                throw new InvalidOperationException(text.Trim() == "ForeignAutoLogon" ?
+                throw new DesktopSessionOperationException(text.Trim() == "ForeignAutoLogon" ? "ForeignAutoLogon" : "GuestOperationFailed", "GuestAdministration." + operation, text.Trim() == "ForeignAutoLogon" ?
                     "来宾已有其他来源或其他账户的自动登录配置；月语未覆盖它。" :
                     "来宾操作未完成：请确认虚拟机正在运行、本地账号密码正确且具有管理员权限，PowerShell Direct 服务可用。" +
                     (text.Trim().StartsWith("GuestOperationFailed:", StringComparison.Ordinal) && text.Trim().Length < 160 ? "（" + text.Trim() + "）" : ""));
@@ -146,6 +146,9 @@ public static class HyperVGuestAdministration
                     return
                 }
                 if ($operation -eq 'PrepareAuthenticatedRdp') {
+                    # Detect an unsupported guest before changing its firewall/listener settings.
+                    try { Get-CimClass -Namespace 'root\cimv2\TerminalServices' -ClassName Win32_TSGeneralSetting -ErrorAction Stop | Out-Null }
+                    catch { throw 'GuestRdpProviderUnavailable' }
                     # Scope comes from host Get-VMNetworkAdapter -> management MAC
                     # -> Get-NetAdapter -> Get-NetIPAddress, never from a guessed gateway.
                     $adapter=@(Get-NetAdapter | Where-Object {([string]$_.MacAddress).Replace('-','').Replace(':','') -eq $expectedGuestMac})

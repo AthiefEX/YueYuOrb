@@ -43,6 +43,8 @@ public sealed class LauncherEntryResolver : ILauncherEntryResolver
             null);
     }
 
+    internal static string? ReadShortcutTarget(string path) => ReadShortcut(path)?.TargetPath;
+
     public static IReadOnlyList<LauncherIconSource> GetIconSources(
         string fullPath)
     {

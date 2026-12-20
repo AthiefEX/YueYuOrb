@@ -29,6 +29,7 @@ public sealed class BrightnessControlWindow : Window, IDisposable
     public event Action<int>? DimmingPreviewChanged;
     public WindowPlacement? RememberedPlacement { get; set; }
     private bool _userMoved;
+    private bool _initialPlacementReady;
     public BrightnessControlWindow(IBrightnessService service, NightModeController night, BrightnessSettings settings)
     {
         _service = service; _night = night;
@@ -36,6 +37,9 @@ public sealed class BrightnessControlWindow : Window, IDisposable
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true; Background = System.Windows.Media.Brushes.Transparent;
         ShowInTaskbar = false; Topmost = true;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Opacity = 0;
+        ShowActivated = false;
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/YueYuOrb;component/Resources/SettingsWindowResources.xaml", UriKind.Relative) });
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/YueYuOrb;component/Resources/BrightnessControlResources.xaml", UriKind.Relative) });
         var body = new StackPanel { Margin = new Thickness(20) };
@@ -52,18 +56,19 @@ public sealed class BrightnessControlWindow : Window, IDisposable
         _status.FontSize = 12; _status.Margin = new Thickness(0, 10, 0, 0);
         _status.SetResourceReference(TextBlock.ForegroundProperty, "SettingsAccentBrush");
         var title = new DockPanel();
-        title.Background = System.Windows.Media.Brushes.Transparent;
+        title.SetResourceReference(FrameworkElement.StyleProperty, "ToolPopupTitleBarStyle");
         PopupWindowInteraction.EnableDragging(this, title, () => _userMoved = true);
-        _ = new OutsideClickDismissBehavior(this, Close);
+        _ = new OutsideClickDismissBehavior(this, Close, () => _initialPlacementReady);
         var close = new Button { Content = "×", Width = 30, Height = 30, MinWidth = 0, MinHeight = 0,
             Padding = new Thickness(0), Style = (Style)FindResource("ActionButtonStyle") };
+        GlassWindowFrame.UseEndfieldPopupClose(this, close);
         System.Windows.Automation.AutomationProperties.SetName(close, "关闭亮度面板");
         close.Click += (_, _) => Close(); DockPanel.SetDock(close, Dock.Right); title.Children.Add(close);
+        GlassWindowFrame.AddEndfieldAccent(title);
         title.Children.Add(new TextBlock { Text = "所有屏幕亮度", FontSize = 18, FontWeight = FontWeights.SemiBold });
         body.Children.Add(title); body.Children.Add(_level); body.Children.Add(_brightness);
-        var deviceCard = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10, 12, 10),
+        var deviceCard = new Border { Style = (Style)FindResource("BrightnessDeviceCardStyle"), Padding = new Thickness(12, 10, 12, 10),
             Margin = new Thickness(0, 4, 0, 0), Child = new ScrollViewer { Content = _devices, MaxHeight = 130, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
-        deviceCard.SetResourceReference(Border.BackgroundProperty, "SettingsCardSubtleBrush");
         body.Children.Add(deviceCard);
         body.Children.Add(_toggle);
         var nightLevel = new TextBlock { Text = $"降暗程度 {settings.NightDimmingPercent}%" };
@@ -87,9 +92,8 @@ public sealed class BrightnessControlWindow : Window, IDisposable
             Style = (Style)FindResource("ActionButtonStyle"), MinHeight = 40 };
         recover.Click += async (_, _) => { _night.SetEnabled(false); await ChangeAllAsync(50); };
         body.Children.Add(recover); body.Children.Add(_status);
-        var card = new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1),
+        var card = new Border { Style = (Style)FindResource("ToolPopupCardStyle"), BorderThickness = new Thickness(1),
             Child = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
-        card.SetResourceReference(Border.BackgroundProperty, "SettingsCardBrush");
         card.SetResourceReference(Border.BorderBrushProperty, "SettingsLineBrush"); Content = card;
         GlassWindowFrame.SetEnabled(card,true);GlassWindowFrame.Prepare(this);
         System.Windows.Automation.AutomationProperties.SetName(_brightness, "所有屏幕亮度");
@@ -114,8 +118,21 @@ public sealed class BrightnessControlWindow : Window, IDisposable
         DpiChanged += (_, _) => QueueClamp();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
-        Loaded += async (_, _) => { OnNightChanged(); await RefreshAsync(); PositionNearCursor(); _night.RaiseControls(); };
+        Loaded += OnLoaded;
         Closed += (_, _) => { _closed = true; _delay.Stop(); _night.Changed -= OnNightChanged; Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayChanged; _lifetime.Cancel(); _lifetime.Dispose(); };
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs args)
+    {
+        Loaded -= OnLoaded;
+        OnNightChanged();
+        PositionNearCursor();
+        ClampToWorkArea();
+        _night.RaiseControls();
+        _initialPlacementReady = true;
+        Opacity = 1;
+        Activate();
+        await RefreshAsync();
     }
     private void CommitDimming()
     {
@@ -127,7 +144,14 @@ public sealed class BrightnessControlWindow : Window, IDisposable
     private void OnNightChanged()
     {
         _updating = true;
-        try { _toggle.IsChecked = _night.IsEnabled; _toggle.Content = _night.IsEnabled ? "☾  黑夜模式 · 已开启" : "☾  黑夜模式 · 已关闭"; }
+        try
+        {
+            _toggle.IsChecked = _night.IsEnabled;
+            _toggle.Content = _night.IsEnabled ? "☾  黑夜模式 · 已开启" : "☾  黑夜模式 · 已关闭";
+            _toggle.ToolTip = !_night.IsEnabled ? "开启屏幕降暗" : _night.UsesFullscreenColor
+                ? "系统级全桌面降暗；截图和字幕识别期间按原规则暂停"
+                : "当前使用兼容遮罩；硬件光标、特殊全屏及弹窗首帧可能无法完整覆盖";
+        }
         finally { _updating = false; }
     }
     private async Task RefreshAsync()
@@ -196,23 +220,27 @@ public sealed class BrightnessControlWindow : Window, IDisposable
     private void OnDisplayChanged(object? sender, EventArgs args) => Dispatcher.BeginInvoke(QueueClamp);
     private void QueueClamp()
     {
-        if (_closed || !IsVisible || _clampQueued) return;
+        if (_closed || !_initialPlacementReady || !IsVisible || _clampQueued) return;
         _clampQueued = true;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
             _clampQueued = false;
             if (_closed || !IsVisible) return;
-            var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            var bounds = System.Windows.Forms.Screen.FromHandle(handle).WorkingArea;
-            var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
-            MaxHeight = Math.Min(620, bounds.Height / dpi.DpiScaleY);
-            MaxWidth = bounds.Width / dpi.DpiScaleX;
-            UpdateLayout();
-            if (!GetWindowRect(handle, out var rect)) return;
-            var x = Math.Clamp(rect.Left, bounds.Left, Math.Max(bounds.Left, bounds.Right - (rect.Right - rect.Left)));
-            var y = Math.Clamp(rect.Top, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - (rect.Bottom - rect.Top)));
-            if (x != rect.Left || y != rect.Top) SetWindowPos(handle, 0, x, y, 0, 0, 0x15);
+            ClampToWorkArea();
         }));
+    }
+    private void ClampToWorkArea()
+    {
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        var bounds = System.Windows.Forms.Screen.FromHandle(handle).WorkingArea;
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        MaxHeight = Math.Min(620, bounds.Height / dpi.DpiScaleY);
+        MaxWidth = bounds.Width / dpi.DpiScaleX;
+        UpdateLayout();
+        if (!GetWindowRect(handle, out var rect)) return;
+        var x = Math.Clamp(rect.Left, bounds.Left, Math.Max(bounds.Left, bounds.Right - (rect.Right - rect.Left)));
+        var y = Math.Clamp(rect.Top, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - (rect.Bottom - rect.Top)));
+        if (x != rect.Left || y != rect.Top) SetWindowPos(handle, 0, x, y, 0, 0, 0x15);
     }
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }

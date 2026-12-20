@@ -37,15 +37,31 @@ public partial class SettingsViewModel : ObservableObject
     private AppSettings _baseline = AppSettings.CreateDefault();
 
     [ObservableProperty] private bool _startWithWindows;
+    [ObservableProperty] private bool _runAsAdministrator;
     [ObservableProperty] private bool _showSystemNotifications = true;
     [ObservableProperty] private int _wheelExpandDurationMs = 400;
+    [ObservableProperty] private int _wheelVisibleRows = 7;
+    [ObservableProperty] private int _wheelUnfoldStyleIndex;
+    [ObservableProperty] private int _wheelRowStyleIndex;
+    [ObservableProperty] private int _wheelIconStyleIndex;
+    [ObservableProperty] private bool _wheelShowLabels = true;
+    [ObservableProperty] private int _wheelLabelSizePercent = 100;
+    [ObservableProperty] private int _wheelOrbGap = 22;
+    [ObservableProperty] private string _wheelLabelColorLight = "#FFFFFF";
+    [ObservableProperty] private string _wheelLabelColorDark = "#2A3541";
+    [ObservableProperty] private double _wheelLabelOpacityLight = 72;
+    [ObservableProperty] private double _wheelLabelOpacityDark = 70;
+    [ObservableProperty] private string _wheelLabelTextColorLight = "#18345B";
+    [ObservableProperty] private string _wheelLabelTextColorDark = "#F4F8FF";
     [ObservableProperty] private int _themeIndex;
+    [ObservableProperty] private int _uiStyleIndex;
     [ObservableProperty] private int _orbSizeDip;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsClassicOrbMode))]
     private int _orbDisplayModeIndex;
 
     public bool IsClassicOrbMode => OrbDisplayModeIndex == (int)OrbDisplayMode.Classic;
+    [ObservableProperty] private int _orbAppearanceStyleIndex;
     [ObservableProperty] private double _orbOpacityPercent;
     [ObservableProperty] private bool _showClock;
     [ObservableProperty] private string _clockColor = "#FFFFFF";
@@ -69,6 +85,13 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _showDesktopSessionsInWheel;
     [ObservableProperty] private bool _showRunDesktopTaskInWheel;
     [ObservableProperty] private bool _showLauncherDock = true;
+    [ObservableProperty] private bool _orbMenuQuickPanel = true;
+    [ObservableProperty] private bool _orbMenuShowSettings = true;
+    [ObservableProperty] private bool _orbMenuAiBrowser = true;
+    [ObservableProperty] private bool _orbMenuNotes = true;
+    [ObservableProperty] private bool _orbMenuCapture = true;
+    [ObservableProperty] private bool _orbMenuToggleVisibility = true;
+    [ObservableProperty] private bool _orbMenuExit = true;
     [ObservableProperty] private bool _alwaysOnTop;
     [ObservableProperty] private int _fullscreenPolicyIndex;
     [ObservableProperty] private bool _autoInputEnabled;
@@ -125,11 +148,36 @@ public partial class SettingsViewModel : ObservableObject
         var vm = new SettingsViewModel
         {
             StartWithWindows = settings.General.StartWithWindows,
+            RunAsAdministrator = settings.General.RunAsAdministrator,
             ShowSystemNotifications = settings.General.ShowSystemNotifications,
             WheelExpandDurationMs = Math.Clamp(settings.General.WheelExpandDurationMs, 200, 800),
+            WheelVisibleRows = Math.Clamp(
+                settings.Wheel.VisibleRows,
+                WheelSettings.MinimumVisibleRows,
+                WheelSettings.MaximumVisibleRows),
+            WheelUnfoldStyleIndex = (int)settings.Wheel.UnfoldStyle,
+            WheelRowStyleIndex = (int)settings.Wheel.RowStyle,
+            WheelIconStyleIndex = (int)settings.Wheel.IconStyle,
+            WheelShowLabels = settings.Wheel.ShowLabels,
+            WheelLabelSizePercent = Math.Clamp(
+                settings.Wheel.LabelSizePercent,
+                WheelSettings.MinimumLabelSizePercent,
+                WheelSettings.MaximumLabelSizePercent),
+            WheelOrbGap = Math.Clamp(
+                settings.Wheel.OrbGap,
+                WheelSettings.MinimumOrbGap,
+                WheelSettings.MaximumOrbGap),
+            WheelLabelColorLight = settings.Wheel.LabelColorLight,
+            WheelLabelColorDark = settings.Wheel.LabelColorDark,
+            WheelLabelOpacityLight = settings.Wheel.LabelOpacityLight,
+            WheelLabelOpacityDark = settings.Wheel.LabelOpacityDark,
+            WheelLabelTextColorLight = settings.Wheel.LabelTextColorLight,
+            WheelLabelTextColorDark = settings.Wheel.LabelTextColorDark,
             ThemeIndex = (int)settings.General.Theme,
+            UiStyleIndex = (int)settings.General.UiStyle,
             OrbSizeDip = settings.Orb.SizeDip,
             OrbDisplayModeIndex = (int)settings.Orb.DisplayMode,
+            OrbAppearanceStyleIndex = (int)settings.Orb.AppearanceStyle,
             OrbOpacityPercent = Math.Round(settings.Orb.Opacity * 100),
             ShowClock = settings.Orb.ShowClock,
             ClockColor = settings.Orb.ClockColor,
@@ -166,6 +214,13 @@ public partial class SettingsViewModel : ObservableObject
             ShowRunDesktopTaskInWheel =
                 wheelActions.Contains(WheelActionKind.RunDesktopTask),
             ShowLauncherDock = settings.ShowLauncherDock,
+            OrbMenuQuickPanel = settings.OrbMenu.ShowQuickPanel,
+            OrbMenuShowSettings = settings.OrbMenu.ShowSettings,
+            OrbMenuAiBrowser = settings.OrbMenu.ShowAiBrowser,
+            OrbMenuNotes = settings.OrbMenu.ShowNotes,
+            OrbMenuCapture = settings.OrbMenu.ShowCapture,
+            OrbMenuToggleVisibility = settings.OrbMenu.ShowToggleVisibility,
+            OrbMenuExit = settings.OrbMenu.ShowExit,
             AlwaysOnTop = settings.Overlay.AlwaysOnTop,
             FullscreenPolicyIndex = (int)settings.Overlay.FullscreenPolicy,
             AutoInputEnabled = settings.InputLock.AutoEnabled,
@@ -241,18 +296,27 @@ public partial class SettingsViewModel : ObservableObject
         var general = latest.General;
         if (StartWithWindows != _baseline.General.StartWithWindows)
             general = general with { StartWithWindows = StartWithWindows };
+        if (RunAsAdministrator != _baseline.General.RunAsAdministrator)
+            general = general with { RunAsAdministrator = RunAsAdministrator };
         if (ShowSystemNotifications != _baseline.General.ShowSystemNotifications)
             general = general with { ShowSystemNotifications = ShowSystemNotifications };
         if (WheelExpandDurationMs != _baseline.General.WheelExpandDurationMs)
             general = general with { WheelExpandDurationMs = Math.Clamp(WheelExpandDurationMs, 200, 800) };
         if ((AppTheme)ThemeIndex != _baseline.General.Theme)
             general = general with { Theme = (AppTheme)ThemeIndex };
+        if (Enum.IsDefined((UiVisualStyle)UiStyleIndex) && (UiVisualStyle)UiStyleIndex != _baseline.General.UiStyle)
+            general = general with { UiStyle = (UiVisualStyle)UiStyleIndex };
 
         var orb = latest.Orb;
         if (OrbSizeDip != _baseline.Orb.SizeDip)
             orb = orb with { SizeDip = OrbSizeDip };
         if ((OrbDisplayMode)OrbDisplayModeIndex != _baseline.Orb.DisplayMode)
             orb = orb with { DisplayMode = (OrbDisplayMode)OrbDisplayModeIndex };
+        var appearanceStyle = Enum.IsDefined((OrbAppearanceStyle)OrbAppearanceStyleIndex)
+            ? (OrbAppearanceStyle)OrbAppearanceStyleIndex
+            : _baseline.Orb.AppearanceStyle;
+        if (appearanceStyle != _baseline.Orb.AppearanceStyle)
+            orb = orb with { AppearanceStyle = appearanceStyle };
         if (Math.Abs(OrbOpacityPercent / 100.0 - _baseline.Orb.Opacity) > 0.0001)
             orb = orb with { Opacity = OrbOpacityPercent / 100.0 };
         if (ShowClock != _baseline.Orb.ShowClock)
@@ -309,6 +373,7 @@ public partial class SettingsViewModel : ObservableObject
         var showLauncherDock = ShowLauncherDock != _baseline.ShowLauncherDock
             ? ShowLauncherDock
             : latest.ShowLauncherDock;
+        var orbMenu = MergeOrbMenu(latest.OrbMenu);
 
         var browserSites = BrowserSites
             .Select((site, index) => site with { Order = index })
@@ -359,6 +424,8 @@ public partial class SettingsViewModel : ObservableObject
         if (FontSizePx != _baseline.Capture.FontSizePx)
             capture = capture with { FontSizePx = FontSizePx };
 
+        var wheel = MergeWheel(latest.Wheel);
+
         var hotkeys = new Dictionary<HotkeyAction, HotkeyChord>(latest.Hotkeys);
         MergeHotkey(HotkeyAction.Panel, PanelHotkey);
         MergeHotkey(HotkeyAction.RegionCapture, RegionCaptureHotkey);
@@ -395,7 +462,9 @@ public partial class SettingsViewModel : ObservableObject
             ResourceUsage = BuildResourceUsage(latest.ResourceUsage),
             Windows = latest.Windows,
             WheelActions = effectiveWheelActions,
+            Wheel = wheel,
             ShowLauncherDock = showLauncherDock,
+            OrbMenu = orbMenu,
             AudioGroups = MergeAudioGroups(latest.AudioGroups),
             ShowAudioInWheel = ShowAudioInWheel != _baseline.ShowAudioInWheel
                 ? ShowAudioInWheel : latest.ShowAudioInWheel,
@@ -410,6 +479,66 @@ public partial class SettingsViewModel : ObservableObject
             if (edited != baseline)
                 hotkeys[action] = edited;
         }
+    }
+
+    /// <summary>
+    /// Only fields the user actually touched override the on-disk settings, so a value another page
+    /// changed while this window was open is not rolled back by an untouched slider here.
+    /// </summary>
+    private WheelSettings MergeWheel(WheelSettings latest)
+    {
+        var baseline = _baseline.Wheel;
+        var wheel = latest;
+        var rows = Math.Clamp(
+            WheelVisibleRows,
+            WheelSettings.MinimumVisibleRows,
+            WheelSettings.MaximumVisibleRows);
+        if (rows != baseline.VisibleRows)
+            wheel = wheel with { VisibleRows = rows };
+        var style = Enum.IsDefined((WheelUnfoldStyle)WheelUnfoldStyleIndex)
+            ? (WheelUnfoldStyle)WheelUnfoldStyleIndex
+            : baseline.UnfoldStyle;
+        if (style != baseline.UnfoldStyle)
+            wheel = wheel with { UnfoldStyle = style };
+        var rowStyle = Enum.IsDefined((WheelRowStyle)WheelRowStyleIndex)
+            ? (WheelRowStyle)WheelRowStyleIndex
+            : baseline.RowStyle;
+        if (rowStyle != baseline.RowStyle)
+            wheel = wheel with { RowStyle = rowStyle };
+        var iconStyle = Enum.IsDefined((WheelIconStyle)WheelIconStyleIndex)
+            ? (WheelIconStyle)WheelIconStyleIndex
+            : baseline.IconStyle;
+        if (iconStyle != baseline.IconStyle)
+            wheel = wheel with { IconStyle = iconStyle };
+        if (WheelShowLabels != baseline.ShowLabels)
+            wheel = wheel with { ShowLabels = WheelShowLabels };
+        var size = Math.Clamp(
+            WheelLabelSizePercent,
+            WheelSettings.MinimumLabelSizePercent,
+            WheelSettings.MaximumLabelSizePercent);
+        if (size != baseline.LabelSizePercent)
+            wheel = wheel with { LabelSizePercent = size };
+        var gap = Math.Clamp(
+            WheelOrbGap,
+            WheelSettings.MinimumOrbGap,
+            WheelSettings.MaximumOrbGap);
+        if (gap != baseline.OrbGap)
+            wheel = wheel with { OrbGap = gap };
+        if (!string.Equals(WheelLabelColorLight, baseline.LabelColorLight, StringComparison.Ordinal))
+            wheel = wheel with { LabelColorLight = WheelLabelColorLight };
+        if (!string.Equals(WheelLabelColorDark, baseline.LabelColorDark, StringComparison.Ordinal))
+            wheel = wheel with { LabelColorDark = WheelLabelColorDark };
+        var opacityLight = Math.Clamp(WheelLabelOpacityLight, 0, 100);
+        if (Math.Abs(opacityLight - baseline.LabelOpacityLight) > 0.5)
+            wheel = wheel with { LabelOpacityLight = (int)Math.Round(opacityLight) };
+        var opacityDark = Math.Clamp(WheelLabelOpacityDark, 0, 100);
+        if (Math.Abs(opacityDark - baseline.LabelOpacityDark) > 0.5)
+            wheel = wheel with { LabelOpacityDark = (int)Math.Round(opacityDark) };
+        if (!string.Equals(WheelLabelTextColorLight, baseline.LabelTextColorLight, StringComparison.Ordinal))
+            wheel = wheel with { LabelTextColorLight = WheelLabelTextColorLight };
+        if (!string.Equals(WheelLabelTextColorDark, baseline.LabelTextColorDark, StringComparison.Ordinal))
+            wheel = wheel with { LabelTextColorDark = WheelLabelTextColorDark };
+        return wheel;
     }
 
     private TranslationSettings MergeTranslation(TranslationSettings latest)
@@ -529,6 +658,26 @@ public partial class SettingsViewModel : ObservableObject
         return string.IsNullOrWhiteSpace(saved)
             ? OcrLanguages.FirstOrDefault()?.LanguageTag
             : saved;
+    }
+
+    /// <summary>
+    /// The right-click menu may only drop the orb's own commands; settings and exit are pinned so a
+    /// user cannot hide every route back into the app.
+    /// </summary>
+    private OrbContextMenuSettings MergeOrbMenu(OrbContextMenuSettings latest)
+    {
+        var menu = latest;
+        if (OrbMenuQuickPanel != _baseline.OrbMenu.ShowQuickPanel)
+            menu = menu with { ShowQuickPanel = OrbMenuQuickPanel };
+        if (OrbMenuAiBrowser != _baseline.OrbMenu.ShowAiBrowser)
+            menu = menu with { ShowAiBrowser = OrbMenuAiBrowser };
+        if (OrbMenuNotes != _baseline.OrbMenu.ShowNotes)
+            menu = menu with { ShowNotes = OrbMenuNotes };
+        if (OrbMenuCapture != _baseline.OrbMenu.ShowCapture)
+            menu = menu with { ShowCapture = OrbMenuCapture };
+        if (OrbMenuToggleVisibility != _baseline.OrbMenu.ShowToggleVisibility)
+            menu = menu with { ShowToggleVisibility = OrbMenuToggleVisibility };
+        return menu with { ShowSettings = true, ShowExit = true };
     }
 
     private WheelActionKind[] BuildWheelActions()

@@ -24,6 +24,7 @@ public sealed record DesktopSessionControlRequest(
     public SessionTaskStep? Step { get; init; }
     public string? ClientName { get; init; }
     public Guid? ClientConnectionId { get; init; }
+    public ProductOperationRequest? ProductOperation { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public AutomationCaller? VerifiedCaller { get; init; }
 }

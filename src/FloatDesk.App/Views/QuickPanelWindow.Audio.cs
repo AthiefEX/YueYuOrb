@@ -23,34 +23,37 @@ public partial class QuickPanelWindow
             AddAudioButton(group.Name, "切换到组内下一个可用播放设备", "\uE8AB", "MenuVioletBrush", () => AudioGroupRequested?.Invoke(group));
     }
 
-    private void AddAudioButton(string name, string tooltip, string glyph, string brushKey, Action action)
+    private WheelLabelPill AddAudioButton(string name, string tooltip, string glyph, string brushKey, Action action)
     {
         var content = new Grid();
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
         content.ColumnDefinitions.Add(new ColumnDefinition());
-        var icon = new Border
+        content.Children.Add(new WheelIconDisc
         {
-            Width = 42, Height = 42, CornerRadius = new CornerRadius(21),
-            Background = (Brush)FindResource(brushKey), BorderThickness = new Thickness(0),
-            Effect = (Effect)FindResource("ActionShadow"),
-            Child = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                Foreground = Brushes.White, FontSize = 20, VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center }
+            Diameter = 42,
+            BaseBrush = (Brush)FindResource(brushKey),
+            Glyph = glyph,
+            GlyphSize = 20
+        });
+        var label = new WheelLabelPill
+        {
+            Text = name,
+            Margin = new Thickness(6, 0, 0, 0)
         };
-        content.Children.Add(icon);
-        var text = new TextBlock { Text = name, FontSize = 14, FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-        text.SetResourceReference(TextBlock.ForegroundProperty, "MenuStrongBrush");
-        var label = new Border { Margin = new Thickness(6, 3, 0, 3), CornerRadius = new CornerRadius(17),
-            Padding = new Thickness(14, 0, 14, 0), BorderThickness = new Thickness(0), Child = text };
-        label.SetResourceReference(Border.BackgroundProperty, "MenuLabelBrush");
         Grid.SetColumn(label, 1);
         content.Children.Add(label);
-        var button = new Button { Width = WheelButtonWidth, Height = WheelButtonHeight,
-            Tag = new AudioWheelTag(), Content = content, ToolTip = tooltip,
-            Style = (Style)FindResource("RadialActionButtonStyle") };
+        var button = new Button
+        {
+            Width = WheelButtonWidth,
+            Height = WheelButtonHeight,
+            Tag = new AudioWheelTag(),
+            Content = content,
+            ToolTip = tooltip,
+            Style = (Style)FindResource("RadialActionButtonStyle")
+        };
         AutomationProperties.SetName(button, name);
         button.Click += (_, _) => action();
         WheelCanvas.Children.Add(button);
+        return label;
     }
 }

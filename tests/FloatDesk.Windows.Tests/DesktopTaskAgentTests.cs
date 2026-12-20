@@ -30,7 +30,21 @@ public sealed class DesktopTaskAgentTests
         finally
         {
             if(!process.HasExited){process.Kill();await process.WaitForExitAsync(CancellationToken.None);}
-            File.Delete(executable);Directory.Delete(folder);
+            // Windows can keep the image section mapped for a moment after the child exits, which
+            // made this cleanup fail intermittently with "access denied" on busy machines.
+            process.Dispose();
+            await DeleteWhenReleasedAsync(executable);
+            Directory.Delete(folder);
+        }
+    }
+
+    private static async Task DeleteWhenReleasedAsync(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { File.Delete(path); return; }
+            catch (IOException) when (attempt < 20) { await Task.Delay(50); }
+            catch (UnauthorizedAccessException) when (attempt < 20) { await Task.Delay(50); }
         }
     }
 

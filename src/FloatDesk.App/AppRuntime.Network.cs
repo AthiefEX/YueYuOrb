@@ -4,6 +4,26 @@ namespace FloatDesk.App;
 
 internal sealed partial class AppRuntime
 {
+    private async Task RecoverNetworkModuleAsync()
+    {
+        try { await _steamNetwork.RecoverRuntimeAsync(_lifetime.Token); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+        {
+            await _logger.WriteAsync("network.recovery.failed",
+                new Dictionary<string, object?> { ["errorType"] = error.GetType().Name });
+        }
+    }
+
+    private void DisposeNetworkModule()
+    {
+        try { _steamNetwork.Dispose(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+        {
+            _ = _logger.WriteAsync("network.restore.failed",
+                new Dictionary<string, object?> { ["errorType"] = error.GetType().Name });
+        }
+    }
+
     private readonly SteamNetworkController _steamNetwork;
 
     private async void ToggleSteamNetwork()

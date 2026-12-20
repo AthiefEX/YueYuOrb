@@ -30,6 +30,8 @@ public partial class AiBrowserWindow : Window, IDisposable
     private bool _allowClose;
     private bool _disposed;
     private int _zoomPercent = 100;
+    private ulong? _scanningNavigationId;
+    public event Action<Exception>? InitializationFailed;
 
     public AiBrowserWindow(
         AppDataPaths paths,
@@ -42,6 +44,7 @@ public partial class AiBrowserWindow : Window, IDisposable
         _browser = CreateBrowser();
         BrowserHost.Children.Insert(0, _browser);
         Closing += OnClosing;
+        Closed += (_, _) => Dispose();
         StateChanged += (_, _) => UpdateWindowStateVisuals();
         UpdateWindowStateVisuals();
         InitializeFloatingBrowser();
@@ -90,7 +93,6 @@ public partial class AiBrowserWindow : Window, IDisposable
     private void UpdateWindowStateVisuals()
     {
         var isMaximized = WindowState == WindowState.Maximized;
-        AiMaximizeGlyph.Text = isMaximized ? "\uE923" : "\uE922";
         AiMaximizeRestoreButton.ToolTip = isMaximized ? "还原" : "最大化";
         System.Windows.Automation.AutomationProperties.SetName(
             AiMaximizeRestoreButton,
@@ -101,6 +103,9 @@ public partial class AiBrowserWindow : Window, IDisposable
 
     public void ApplySettings(AppSettings settings)
     {
+        var browserBackground = BrowserBackgroundColor();
+        if (_browser.DefaultBackgroundColor != browserBackground)
+            _browser.DefaultBackgroundColor = browserBackground;
         _interactionHotkey = ViewModels.SettingsViewModel.FormatHotkey(settings.Hotkeys.GetValueOrDefault(HotkeyAction.ToggleBrowserInteraction));
         _releaseOnClose = settings.BrowserReleaseOnClose;
         _zoomPercent = settings.BrowserZoomPercent;
@@ -135,7 +140,7 @@ public partial class AiBrowserWindow : Window, IDisposable
             Show();
         if (!IsClickThrough) Activate();
         await EnsureBrowserAsync(cancellationToken);
-        if (_browser.CoreWebView2?.IsSuspended == true)
+        if (!_disposed && IsVisible && _browser.CoreWebView2?.IsSuspended == true)
             _browser.CoreWebView2.Resume();
     }
 
@@ -144,7 +149,7 @@ public partial class AiBrowserWindow : Window, IDisposable
         CancellationToken cancellationToken)
     {
         await ShowAndEnsureAsync(cancellationToken);
-        if (_browser.CoreWebView2 is null) return;
+        if (_disposed || !IsVisible || _browser.CoreWebView2 is null) return;
         _browser.CoreWebView2.Navigate(site.Url.AbsoluteUri);
         _selectedSite = site;
         SiteComboBox.SelectedItem = site;
@@ -166,21 +171,12 @@ public partial class AiBrowserWindow : Window, IDisposable
         }
     }
 
-    public async ValueTask DisposeBrowserAsync()
-    {
-        RebuildBrowser();
-        if (IsVisible)
-            Hide();
-        _environment = null;
-        await Task.CompletedTask;
-    }
-
     private async Task EnsureBrowserAsync(CancellationToken cancellationToken)
     {
         await _initializationGate.WaitAsync(cancellationToken);
         try
         {
-            if (_initialized)
+            if (_initialized || _disposed || !IsVisible)
                 return;
             StatusPanel.Visibility = Visibility.Visible;
             StatusTitle.Text = "正在启动网页";
@@ -192,7 +188,9 @@ public partial class AiBrowserWindow : Window, IDisposable
                 userDataFolder: _paths.WebViewData,
                 options);
             cancellationToken.ThrowIfCancellationRequested();
+            if (_disposed) { _environment = null; return; }
             await _browser.EnsureCoreWebView2Async(_environment);
+            if (_disposed) return;
             _browser.CoreWebView2.Settings.AreHostObjectsAllowed = false;
             _browser.CoreWebView2.Settings.IsWebMessageEnabled = false;
             _browser.CoreWebView2.Settings.AreDevToolsEnabled = false;
@@ -221,9 +219,10 @@ public partial class AiBrowserWindow : Window, IDisposable
         {
             StatusPanel.Visibility = Visibility.Visible;
             StatusTitle.Text = "WebView2 尚不可用";
+            InitializationFailed?.Invoke(exception);
             StatusDetail.Text =
-                $"AI 网页无法启动，但悬浮球、笔记和截图仍可使用。\n{exception.Message}";
-            FooterText.Text = "可安装或修复 Microsoft Edge WebView2 Runtime 后重试。";
+                "悬浮浏览器尚未启动，其他功能仍可使用。可在设置 → 关于 → 环境修复检查网页运行时。";
+            FooterText.Text = "安装或修复 WebView2 后点击重试；详细错误码可导出诊断日志。";
         }
         catch (OperationCanceledException)
         {
@@ -233,6 +232,7 @@ public partial class AiBrowserWindow : Window, IDisposable
         {
             StatusPanel.Visibility = Visibility.Visible;
             StatusTitle.Text = "网页初始化失败";
+            InitializationFailed?.Invoke(exception);
             StatusDetail.Text = $"AI 网页无法启动，但悬浮球、笔记和截图仍可使用。\n{exception.Message}";
             FooterText.Text = "可点击重试，或改用默认浏览器。";
         }
@@ -286,10 +286,13 @@ public partial class AiBrowserWindow : Window, IDisposable
             NavigationDisposition.AllowHttps)
         {
             AddressText.Text = e.Uri;
+            SetNavigationScan(e.NavigationId);
             return;
         }
 
         e.Cancel = true;
+        if (_scanningNavigationId == e.NavigationId)
+            SetNavigationScan(null);
         FooterText.Text = "已阻止非 HTTPS 顶层导航。";
     }
 
@@ -297,6 +300,9 @@ public partial class AiBrowserWindow : Window, IDisposable
         object? sender,
         CoreWebView2NavigationCompletedEventArgs e)
     {
+        if (_scanningNavigationId == e.NavigationId)
+            SetNavigationScan(null);
+
         if (e.IsSuccess)
         {
             StatusPanel.Visibility = Visibility.Collapsed;
@@ -313,6 +319,12 @@ public partial class AiBrowserWindow : Window, IDisposable
         StatusTitle.Text = "网页加载失败";
         StatusDetail.Text =
             $"错误：{e.WebErrorStatus}。可重试或用默认浏览器打开；外部浏览器不共享此处登录状态。";
+    }
+
+    private void SetNavigationScan(ulong? navigationId)
+    {
+        _scanningNavigationId = navigationId;
+        BrowserProtocolText.Text = navigationId.HasValue ? "SYNC" : "HTTPS";
     }
 
     private void OnNewWindowRequested(
@@ -373,6 +385,7 @@ public partial class AiBrowserWindow : Window, IDisposable
         object? sender,
         CoreWebView2ProcessFailedEventArgs e)
     {
+        SetNavigationScan(null);
         StatusPanel.Visibility = Visibility.Visible;
         StatusTitle.Text = "网页进程已中断";
         StatusDetail.Text =
@@ -474,9 +487,17 @@ public partial class AiBrowserWindow : Window, IDisposable
         SetInteraction(false);
         try
         {
-            if (_initialized && _releaseOnClose)
+            if (_releaseOnClose)
             {
-                await DisposeBrowserAsync();
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Normal);
+                await _initializationGate.WaitAsync();
+                try
+                {
+                    if (_disposed || IsVisible) return;
+                    _allowClose = true;
+                    Close();
+                }
+                finally { _initializationGate.Release(); }
                 return;
             }
             if (!_initialized)
@@ -503,16 +524,23 @@ public partial class AiBrowserWindow : Window, IDisposable
         }
     }
 
+
     private WebView2CompositionControl CreateBrowser()
     {
-        var browser = new WebView2CompositionControl();
+        var browser = new WebView2CompositionControl { DefaultBackgroundColor = BrowserBackgroundColor() };
         browser.NavigationStarting += OnNavigationStarting;
         browser.NavigationCompleted += OnNavigationCompleted;
         return browser;
     }
 
+    private System.Drawing.Color BrowserBackgroundColor() =>
+        ThemeService.HasActiveWindowBackground(TryFindResource("BrowserWindowBackgroundBrush") as System.Windows.Media.Brush)
+            ? System.Drawing.Color.Transparent
+            : System.Drawing.Color.White;
+
     private void RebuildBrowser()
     {
+        SetNavigationScan(null);
         _themeLifecycle.Detach();
         BrowserHost.Children.Remove(_browser);
         _browser.Dispose();
@@ -536,12 +564,13 @@ public partial class AiBrowserWindow : Window, IDisposable
         if (_disposed) return;
         _disposed = true;
         _allowClose = true;
+        UpdateWatchModeButton();
         _floatingSave.Stop();
         foreach (var popup in _popups.ToArray()) popup.Close();
         _popups.Clear();
         _browser.Dispose();
+        _environment = null;
         _themeLifecycle.Dispose();
-        _initializationGate.Dispose();
         GC.SuppressFinalize(this);
     }
 }
@@ -561,7 +590,7 @@ internal sealed class AiPopupWindow : Window, IDisposable
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         System.Windows.Shell.WindowChrome.SetWindowChrome(this, new System.Windows.Shell.WindowChrome
-        { CaptionHeight = 48, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(16), UseAeroCaptionButtons = false });
+        { CaptionHeight = 40, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(16), UseAeroCaptionButtons = false });
         Width = 640;
         Height = 720;
         MinWidth = 380;

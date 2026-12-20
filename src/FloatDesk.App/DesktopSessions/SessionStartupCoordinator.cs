@@ -10,13 +10,15 @@ public sealed class SessionStartupCoordinator
     private readonly IClock _clock;
     private readonly SessionStartupPolicy _policy;
     private readonly SessionCapabilities _capabilities;
+    private readonly Func<SessionHandle, SessionStartupEntry, bool>? _isAlreadyRunning;
 
     public SessionStartupCoordinator(
         IStartupExecutionLedger ledger,
         IStartupApplicationRunner runner,
         IClock clock,
         SessionStartupPolicy policy,
-        SessionCapabilities capabilities)
+        SessionCapabilities capabilities,
+        Func<SessionHandle, SessionStartupEntry, bool>? isAlreadyRunning = null)
     {
         _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
@@ -24,9 +26,10 @@ public sealed class SessionStartupCoordinator
         _capabilities = capabilities ??
             throw new ArgumentNullException(nameof(capabilities));
         _policy = policy;
+        _isAlreadyRunning = isAlreadyRunning;
     }
 
-    public async Task RunOnceAsync(
+    public async Task<int> RunOnceAsync(
         SessionHandle handle,
         IReadOnlyList<SessionStartupEntry> entries,
         CancellationToken cancellationToken)
@@ -34,6 +37,7 @@ public sealed class SessionStartupCoordinator
         ArgumentNullException.ThrowIfNull(handle);
         ArgumentNullException.ThrowIfNull(entries);
         EnsurePolicySupported();
+        var skipped = 0;
         var ordered = entries
             .Where(entry => entry is { Enabled: true })
             .OrderBy(entry => entry.Order)
@@ -61,6 +65,12 @@ public sealed class SessionStartupCoordinator
                 continue;
             }
 
+            if (_isAlreadyRunning?.Invoke(handle, entry) == true)
+            {
+                skipped++;
+                continue;
+            }
+
             var result = await _runner.RunAsync(
                 handle,
                 entry,
@@ -73,6 +83,7 @@ public sealed class SessionStartupCoordinator
                     result.Detail);
             }
         }
+        return skipped;
     }
 
     private void EnsurePolicySupported()

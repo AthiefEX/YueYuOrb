@@ -13,6 +13,7 @@ public sealed record AssistantSettings
     public Guid? SearchProfileId { get; init; }
     public string ChatModelId { get; init; } = "";
     public string SearchModelId { get; init; } = "";
+    public IReadOnlyList<AssistantCapabilityBinding> CapabilityModels { get; init; } = [];
     public bool ChatModelEnabled { get; init; } = true;
     public int SendMode { get; init; }
     public string SendShortcut { get; init; } = "Ctrl+Enter";
@@ -36,6 +37,17 @@ public sealed record AssistantSettings
     public IReadOnlyList<Guid> EnabledAssetIds { get; init; } = [];
     public AssistantWindowSettings Window { get; init; } = new();
     public AssistantVoiceSettings Voice { get; init; } = new();
+    public AssistantWebPreferences Web { get; init; } = new();
+}
+
+public sealed record AssistantWebPreferences
+{
+    public string Theme { get; init; } = "system";
+    public string Locale { get; init; } = "zh-CN";
+    public string Voice { get; init; } = "stella";
+    public string Region { get; init; } = "";
+    public string Province { get; init; } = "";
+    public string City { get; init; } = "";
 }
 
 public sealed record AssistantWindowSettings
@@ -88,6 +100,17 @@ public static class AssistantSettingsValidator
         if (!ValidName(value.WindowTitle) || !ValidName(value.DisplayName) || !ValidName(value.UserDisplayName)) errors.Add("Assistant display names are invalid.");
         if (value.ChatModelId is null || value.SearchModelId is null || value.SendShortcut is null || value.ChatModelId.Length > 200 || value.SearchModelId.Length > 200 || value.SendShortcut.Length > 80 || value.SendMode is < 0 or > 2 || value.ChatModelId.Any(char.IsControl) || value.SearchModelId.Any(char.IsControl)) errors.Add("Assistant model selections or send key are invalid.");
         if (value.Library is null || value.Library.RecallLimit is < 1 or > 20) errors.Add("Assistant library settings are invalid.");
+        if (value.Web is not { } web || web.Theme is not ("system" or "light" or "dark") || web.Locale is not ("zh-CN" or "en-US") ||
+            web.Voice is not ("stella" or "tide") || web.Region is null || web.Province is null || web.City is null ||
+            web.Region.Length > 2 || web.Province.Length > 6 || web.City.Length > 6 ||
+            web.Region.Any(character => !char.IsAsciiLetterUpper(character)) ||
+            web.Province.Any(character => !char.IsAsciiDigit(character)) || web.City.Any(character => !char.IsAsciiDigit(character)))
+            errors.Add("Assistant web presentation settings are invalid.");
+        if (value.CapabilityModels is null || value.CapabilityModels.Count > 4 ||
+            value.CapabilityModels.Any(binding => binding is null || !Enum.IsDefined(binding.Capability) || binding.ProfileId == Guid.Empty ||
+                string.IsNullOrWhiteSpace(binding.Model) || binding.Model.Length > 200 || binding.Model.Any(char.IsControl)) ||
+            value.CapabilityModels.Select(binding => binding.Capability).Distinct().Count() != value.CapabilityModels.Count)
+            errors.Add("Assistant capability model selections are invalid.");
         if ((value.Enabled || value.Endpoint.Length > 0) && !AssistantEndpointPolicy.IsValid(value.Endpoint)) errors.Add("Assistant.Endpoint is invalid.");
         if ((value.Enabled && string.IsNullOrWhiteSpace(value.Model)) || value.Model.Length > 200 || value.Model.Any(char.IsControl)) errors.Add("Assistant.Model is invalid.");
         if (value.SystemPrompt.Length > 16000 || value.EnabledAssetIds.Count > 32 || value.EnabledAssetIds.Distinct().Count() != value.EnabledAssetIds.Count) errors.Add("Assistant context is too large or duplicated.");
@@ -109,6 +132,10 @@ public sealed record AssistantApiProfile(Guid Id, string Name, string Endpoint, 
     public bool ModelEnabled { get; init; } = true;
 }
 
+public enum AssistantCapability { Image, Knowledge, Memory, Voice }
+
+public sealed record AssistantCapabilityBinding(AssistantCapability Capability, Guid ProfileId, string Model);
+
 public static class AssistantConnections
 {
     public static readonly Guid LegacyId = new("bd88fe3c-c42b-4ebe-9568-640ba26b1c52");
@@ -118,9 +145,18 @@ public static class AssistantConnections
     public static AssistantSettings Chat(AssistantSettings settings) => !settings.ChatModelEnabled ? throw new InvalidOperationException("聊天模型已关闭。") : settings.ActiveProfileId is { } id ? Select(settings, id, settings.ChatModelId) : settings;
     public static AssistantSettings Search(AssistantSettings settings)
     {
-        if (!settings.SearchEnabled || settings.SearchProfileId is not { } id) throw new InvalidOperationException("尚未启用并选择搜索连接。");
+        if (!settings.SearchEnabled) throw new InvalidOperationException("尚未启用联网搜索。");
+        if (settings.SearchProfileId is not { } id) return Chat(settings) with { SupportsTools = false };
         var selected = Select(settings, id, settings.SearchModelId);
         return selected with { ActiveProfileId = id, SupportsTools = false, ChatModelEnabled = true, ChatModelId = selected.Model };
+    }
+    public static AssistantSettings ForCapability(AssistantSettings settings, AssistantCapability capability)
+    {
+        var binding = settings.CapabilityModels.SingleOrDefault(item => item.Capability == capability);
+        return binding is null ? Chat(settings) : Select(settings, binding.ProfileId, binding.Model) with
+        {
+            ActiveProfileId = binding.ProfileId, ChatModelId = binding.Model, ChatModelEnabled = true, SupportsTools = false
+        };
     }
     private static AssistantSettings Select(AssistantSettings settings, Guid id, string selectedModel)
     {

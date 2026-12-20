@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>YueYuOrb.RuntimeProbe</AssemblyName>
+    <RootNamespace>FloatDesk.RuntimeProbe</RootNamespace>
+    <!-- Console output must reach the parent process even though this is a WinExe. -->
+    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+    <AnalysisLevel>none</AnalysisLevel>
+  </PropertyGroup>
+
+</Project>

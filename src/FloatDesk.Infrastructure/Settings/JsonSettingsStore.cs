@@ -36,7 +36,9 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
             try
             {
                 var json = await File.ReadAllTextAsync(path, cancellationToken);
-                return SettingsMigrator.Deserialize(json, JsonOptions);
+                var settings = SettingsMigrator.Deserialize(json, JsonOptions);
+                MigrateAssistantBackground();
+                return settings;
             }
             catch (NewerSettingsVersionException)
             {
@@ -54,6 +56,25 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
 
         var pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
         return AppSettings.CreateDefault(pictures);
+    }
+
+    private void MigrateAssistantBackground()
+    {
+        var legacy = Path.Combine(_directory, "assistant", "background.png");
+        var assets = Path.Combine(_directory, "assets");
+        var destination = Path.Combine(assets, "background-assistant.png");
+        if (!File.Exists(legacy) || File.Exists(destination))
+            return;
+
+        try
+        {
+            Directory.CreateDirectory(assets);
+            File.Move(legacy, destination);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Leave the old crop in place so a subsequent load can retry.
+        }
     }
 
     public async Task SaveAsync(AppSettings value, CancellationToken cancellationToken)

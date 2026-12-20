@@ -31,7 +31,7 @@ public sealed class HyperVSharingTests
         {
             File.WriteAllText(Path.Combine(folder, "probe.txt"), "probe");
             string drive;
-            using (var lease = HyperVSharedDriveLease.Create([folder]))
+            using (var lease = HyperVSharedDriveLease.Create([folder], Path.Combine(folder, "journal")))
             {
                 drive = Assert.Single(lease.Drives);
                 Assert.Equal("probe", File.ReadAllText(Path.Combine(drive, "probe.txt")));
@@ -51,7 +51,7 @@ public sealed class HyperVSharingTests
         try
         {
             File.WriteAllText(Path.Combine(folder, "probe.txt"), "probe");
-            using var lease = HyperVSharedDriveLease.Create([folder]);
+            using var lease = HyperVSharedDriveLease.Create([folder], Path.Combine(folder, "journal"));
             using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -77,8 +77,13 @@ public sealed class HyperVSharingTests
     [Fact]
     public void MissingFolderDoesNotLeaveEarlierMappingBehind()
     {
+        var journal = Path.Combine(Path.GetTempPath(), "YueYu-ShareFailure-" + Guid.NewGuid().ToString("N"));
         var before = DriveInfo.GetDrives().Select(d => d.Name).ToArray();
-        Assert.Throws<DirectoryNotFoundException>(() => HyperVSharedDriveLease.Create([Path.GetTempPath(), Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))]));
-        Assert.Equal(before, DriveInfo.GetDrives().Select(d => d.Name).ToArray());
+        try
+        {
+            Assert.Throws<DirectoryNotFoundException>(() => HyperVSharedDriveLease.Create([Path.GetTempPath(), Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))], journal));
+            Assert.Equal(before, DriveInfo.GetDrives().Select(d => d.Name).ToArray());
+        }
+        finally { if (Directory.Exists(journal)) Directory.Delete(journal, true); }
     }
 }

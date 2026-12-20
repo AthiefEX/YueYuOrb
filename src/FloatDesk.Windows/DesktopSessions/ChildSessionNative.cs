@@ -6,6 +6,14 @@ public interface IChildSessionNative
 {
     bool SupportsChildSessions { get; }
 
+    /// <summary>
+    /// Win32 error behind the last <see cref="TryGetChildSessionId"/> miss, or 0 when the probe simply
+    /// found nothing. A probe has to answer "no" instead of throwing: it runs on a timer while the child
+    /// session is coming up, and on machines where the caller may not query another user's session the
+    /// query is refused outright.
+    /// </summary>
+    int LastChildSessionQueryError { get; }
+
     bool TryGetEnabled(out bool enabled);
 
     bool TrySetEnabled(bool enabled);
@@ -17,10 +25,29 @@ public interface IChildSessionNative
 
 public sealed class ChildSessionNative : IChildSessionNative
 {
+    private readonly Func<(bool Success,uint Id,int Error)> _queryChild;
+    private readonly Func<uint,(bool Success,int Error)> _validateChild;
+    public ChildSessionNative() : this(QueryNativeChild,ValidateNativeChild) { }
+    internal ChildSessionNative(Func<(bool Success,uint Id,int Error)> query,Func<uint,(bool Success,int Error)> validate)
+    { _queryChild=query;_validateChild=validate; }
+    private static (bool,uint,int) QueryNativeChild()
+    { var success=WtsGetChildSessionId(out var id);return(success,id,success?0:Marshal.GetLastWin32Error()); }
+    private static (bool,int) ValidateNativeChild(uint id)
+    {
+        var success=WtsQuerySessionInformation(IntPtr.Zero,id,WtsConnectState,out var buffer,out _);
+        var error=success?0:Marshal.GetLastWin32Error();
+        if(buffer!=IntPtr.Zero)WtsFreeMemory(buffer);
+        return(success,error);
+    }
+    /// <summary>WTS_INFO_CLASS.WTSConnectState.</summary>
+    private const int WtsConnectState = 8;
+
     private static readonly Lazy<bool> ChildSessionsSupported =
         new(ProbeChildSessionExports, isThreadSafe: true);
 
     public bool SupportsChildSessions => ChildSessionsSupported.Value;
+
+    public int LastChildSessionQueryError { get; private set; }
 
     public bool TryGetEnabled(out bool enabled)
     {
@@ -66,25 +93,36 @@ public sealed class ChildSessionNative : IChildSessionNative
     public bool TryGetChildSessionId(out uint sessionId)
     {
         sessionId = uint.MaxValue;
+        LastChildSessionQueryError = 0;
         if (!SupportsChildSessions)
             return false;
 
         try
         {
-            if (!WtsGetChildSessionId(out sessionId) || sessionId is 0 or uint.MaxValue)
-                return false;
-            if (WtsQuerySessionInformation(IntPtr.Zero, sessionId, 8, out var buffer, out _))
+            var query=_queryChild();
+            if(!query.Success)
             {
-                WtsFreeMemory(buffer);
+                // ERROR_INVALID_PARAMETER means a stale id only when validating
+                // an id. The existence API has no input id: preserve error 87.
+                if(query.Error==87||!ChildSessionQueryFailure.IsMissing(query.Error))LastChildSessionQueryError=query.Error;
+                return false;
+            }
+            var candidate=query.Id;
+            if(candidate is 0 or uint.MaxValue)return false;
+            var validation=_validateChild(candidate);
+            if (validation.Success)
+            {
+                sessionId = candidate;
                 return true;
             }
-            var error = Marshal.GetLastWin32Error();
-            if (error is 2 or 7022)
-            {
-                sessionId = uint.MaxValue;
-                return false;
-            }
-            throw new System.ComponentModel.Win32Exception(error, "Child session existence query failed.");
+
+            // A session id that the WTS API has just handed out and cannot describe is a session that
+            // no longer exists: transient while a child session is being torn down, and normal before one
+            // is created. Those are answers, not failures.
+            var error = validation.Error;
+            if (!ChildSessionQueryFailure.IsMissing(error))
+                LastChildSessionQueryError = error;
+            return false;
         }
         catch (EntryPointNotFoundException)
         {

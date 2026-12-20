@@ -158,23 +158,27 @@ public sealed class CaptureCoordinator : IDisposable
     {
         var countdown = new CountdownWindow();
         countdown.Show();
-        for (var remaining = seconds; remaining > 0; remaining--)
+        try
         {
-            countdown.SetCountdown(remaining);
-            var completed = await Task.WhenAny(
-                Task.Delay(TimeSpan.FromSeconds(1), cancellationToken),
-                countdown.Completed);
-            if (completed == countdown.Completed)
+            for (var remaining = seconds; remaining > 0; remaining--)
             {
-                var accepted = await countdown.Completed;
-                countdown.Close();
-                return accepted;
+                countdown.SetCountdown(remaining);
+                var completed = await Task.WhenAny(
+                    Task.Delay(TimeSpan.FromSeconds(1), cancellationToken),
+                    countdown.Completed);
+                if (completed == countdown.Completed)
+                    return await countdown.Completed;
+                cancellationToken.ThrowIfCancellationRequested();
             }
+            countdown.Finish();
+            DesktopGeometry.FlushComposition();
+            return true;
         }
-        countdown.Finish();
-        countdown.Close();
-        DesktopGeometry.FlushComposition();
-        return true;
+        finally
+        {
+            if (!countdown.Completed.IsCompleted)
+                countdown.Close();
+        }
     }
 
     private void Log(

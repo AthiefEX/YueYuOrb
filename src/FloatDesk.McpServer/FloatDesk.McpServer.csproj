@@ -9,6 +9,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" Condition="'$(SharedDesktopRuntime)' == 'true'" />
     <ProjectReference Include="../FloatDesk.Core/FloatDesk.Core.csproj" />
     <ProjectReference Include="../FloatDesk.Infrastructure/FloatDesk.Infrastructure.csproj" />
     <ProjectReference Include="../FloatDesk.Windows/FloatDesk.Windows.csproj" />

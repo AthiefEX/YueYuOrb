@@ -39,7 +39,6 @@ public partial class DesktopSessionWindow : Window
         };
         DpiChanged += (_, _) => ApplyResolutionBounds();
         Closed += (_, _) => { if (_resolutionPopup is not null) _resolutionPopup.IsOpen = false; };
-        StateChanged += (_, _) => MaximizeGlyph.Text = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
         EnvironmentNameText.Text = environmentName;
         Title = $"桌面分身 - {environmentName}";
         if (control is IRdpControlView controlView)

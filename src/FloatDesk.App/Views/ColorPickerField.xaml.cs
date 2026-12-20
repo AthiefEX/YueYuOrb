@@ -2,7 +2,6 @@ using System;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -29,7 +28,6 @@ public partial class ColorPickerField : UserControl
     public ColorPickerField()
     {
         InitializeComponent();
-        ApplyThemeFallbacks();
         foreach (var hex in new[] { "#FFFFFF", "#000000", "#EF4444", "#F59E0B", "#22C55E", "#06B6D4", "#3B82F6", "#A855F7" })
         {
             if (!ColorPickerMath.TryParse(hex, out var color))
@@ -47,30 +45,6 @@ public partial class ColorPickerField : UserControl
         ready = true;
         SynchronizeValue();
         Unloaded += (_, _) => PickerPopup.IsOpen = false;
-    }
-
-    // A style setter is the fallback; the dynamic resource remains a local expression,
-    // so host theme resources can replace it later without being shadowed here.
-    private static void Themed(FrameworkElement target, DependencyProperty property, object key, object fallback)
-    {
-        var style = new Style(target.GetType(), target.Style);
-        style.Setters.Add(new Setter(property, fallback));
-        target.Style = style;
-        target.SetResourceReference(property, key);
-    }
-
-    private void ApplyThemeFallbacks()
-    {
-        Themed(PopupCard, Border.BackgroundProperty, "SettingsCardBrush", SystemColors.WindowBrush);
-        PopupCard.SetResourceReference(Border.BorderBrushProperty, "SettingsLineBrush");
-        Themed(SwatchButton, Control.BackgroundProperty, "SettingsFieldBrush", SystemColors.ControlBrush);
-        SwatchButton.SetResourceReference(Control.ForegroundProperty, "SettingsInkBrush");
-        var fallback = new Style(typeof(TextBox));
-        fallback.Setters.Add(new Setter(Control.BackgroundProperty, SystemColors.WindowBrush));
-        fallback.Setters.Add(new Setter(Control.ForegroundProperty, SystemColors.WindowTextBrush));
-        // Missing dynamic styles fall back to the system TextBox style and colors.
-        HexTextBox.Resources[typeof(TextBox)] = fallback;
-        Themed(PopupCard, TextElement.ForegroundProperty, "SettingsInkBrush", SystemColors.WindowTextBrush);
     }
 
     private static void OnValueChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)

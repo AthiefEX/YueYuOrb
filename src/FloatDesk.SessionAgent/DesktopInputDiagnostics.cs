@@ -1,11 +1,26 @@
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 
 namespace FloatDesk.SessionAgent;
 
 public static class DesktopInputDiagnostics
 {
-    public static bool IsReady()
+    public static bool IsReady(
+        uint expectedSessionId = 0,
+        uint hostSessionId = 0)
     {
+        if (expectedSessionId != 0 || hostSessionId != 0)
+        {
+            using var current = Process.GetCurrentProcess();
+            if (!SessionIsolationPolicy.IsAutomationSessionAllowed(
+                    checked((uint)current.SessionId),
+                    expectedSessionId,
+                    hostSessionId))
+            {
+                return false;
+            }
+        }
+
         var input = OpenInputDesktop(0, false, 1);
         if (input == IntPtr.Zero)
             return false;

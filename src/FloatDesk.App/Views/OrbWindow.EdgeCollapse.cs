@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using FloatDesk.Core.Geometry;
+using FloatDesk.Core.Models;
 using FloatDesk.Windows.Capture;
 using FloatDesk.Windows.Windows;
 
@@ -18,6 +19,8 @@ public partial class OrbWindow
     private readonly ScaleTransform _edgeScale = new(1, 1);
     private bool _edgeCollapsed;
     private int _edgeSide;
+    private bool IsEndfieldEdge => _uiStyle == UiVisualStyle.Endfield && !SystemParameters.HighContrast;
+    private double EndfieldEdgeHeight => Math.Min(Math.Max(84, _sizeDip), _sizeDip + 2 * _orbChromePadding);
     internal Func<bool>? AdditionalCollapseBlock { get; set; }
 
     private void InitializeEdgeCollapse()
@@ -59,21 +62,27 @@ public partial class OrbWindow
         if (collapse && !_edgeCollapsed)
         {
             _edgeCollapsed = true;
+            UpdateEndfieldTickAnimation();
             RefreshResourceSampling();
-            EdgeStrip.Height = _sizeDip;
+            EdgeStrip.Height = IsEndfieldEdge ? EndfieldEdgeHeight : Math.Max(44, _sizeDip);
             EdgeStrip.HorizontalAlignment = side < 0 ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            var corner = IsEndfieldEdge ? 6 : 7;
+            EdgeStrip.CornerRadius = side < 0 ? new CornerRadius(0, corner, corner, 0) : new CornerRadius(corner, 0, 0, corner);
+            EdgeStrip.BorderThickness = side < 0 ? new Thickness(0, 1, 1, 1) : new Thickness(1, 1, 0, 1);
             EdgeStrip.Visibility = Visibility.Visible;
             OrbRoot.IsHitTestVisible = false;
             OrbLayout.RenderTransformOrigin = new Point(side < 0 ? 0 : 1, 0.5);
+            UpdateOrbPresenceVisuals(animate: false);
             AnimateEdge(0.08, 0, true);
         }
     }
 
     private bool IsInsideEdgeStrip(int x, int y, PixelRect bounds, double scale)
     {
-        var width = 8 * scale;
-        var top = bounds.Top + (bounds.Height - _sizeDip * scale) / 2;
-        return y >= top && y < top + _sizeDip * scale && x >= bounds.Left && x < bounds.Right &&
+        var width = 9 * scale;
+        var stripHeight = (IsEndfieldEdge ? EndfieldEdgeHeight : _sizeDip) * scale;
+        var top = bounds.Top + (bounds.Height - stripHeight) / 2;
+        return y >= top && y < top + stripHeight && x >= bounds.Left && x < bounds.Right &&
             (_edgeSide < 0 ? x < bounds.Left + width : x >= bounds.Right - width);
     }
 
@@ -81,9 +90,11 @@ public partial class OrbWindow
     {
         _edgeState.Update(false, 0, false, false, _edgeClock.Elapsed);
         _edgeCollapsed = false;
+        UpdateEndfieldTickAnimation();
         RefreshResourceSampling();
         OrbRoot.IsHitTestVisible = true;
         EdgeStrip.Visibility = Visibility.Collapsed;
+        UpdateOrbPresenceVisuals(animate: false);
         AnimateEdge(1, 1, animate);
     }
 

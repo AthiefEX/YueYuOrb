@@ -1,5 +1,6 @@
 using FloatDesk.Core.Contracts;
 using FloatDesk.Core.Models;
+using FloatDesk.Windows.DesktopSessions;
 
 namespace FloatDesk.App.DesktopSessions;
 
@@ -357,10 +358,14 @@ internal sealed class SingleBackendDesktopSessionHost :
                 new TransportStartupApplicationRunner(runtimeTransport),
                 _clock,
                 environment.StartupPolicy,
-                (await bundle.Backend.ProbeAsync(
+                await bundle.Backend.ProbeAsync(
                     environment,
-                    cancellationToken).ConfigureAwait(false)));
-            await startup.RunOnceAsync(
+                    cancellationToken).ConfigureAwait(false),
+                environment.Backend == DesktopSessionBackendKind.LocalChild
+                    ? static (session, entry) => StartupApplicationGuard.IsRunningInLocalSession(
+                        entry.ExecutablePath, session.WindowsSessionId)
+                    : null);
+            var skippedStartupEntries = await startup.RunOnceAsync(
                 handle,
                 environment.StartupEntries,
                 cancellationToken).ConfigureAwait(false);
@@ -382,7 +387,9 @@ internal sealed class SingleBackendDesktopSessionHost :
                 _active = active;
             }
 
-            return new(true, "桌面环境已启动。");
+            return new(true, skippedStartupEntries == 0
+                ? "桌面环境已启动。"
+                : $"桌面环境已启动，已跳过 {skippedStartupEntries} 个正在运行的自启项。");
         }
         catch (Exception exception) when (
             exception is not OperationCanceledException)
@@ -394,7 +401,16 @@ internal sealed class SingleBackendDesktopSessionHost :
                 handle).ConfigureAwait(false);
             return new(
                 false,
-                $"桌面环境启动失败：{exception.Message}");
+                $"桌面环境启动失败：{DesktopSessionErrorText.Describe(exception.Message)}")
+            {
+                ErrorCode=exception is FloatDesk.Windows.DesktopSessions.DesktopSessionOperationException operation?operation.Code:
+                    FloatDesk.Windows.Diagnostics.FunctionFailureCatalog.Find(exception.Message) is not null ? exception.Message : exception.GetType().Name,
+                Stage=exception is FloatDesk.Windows.DesktopSessions.DesktopSessionOperationException staged?staged.Stage:
+                    FloatDesk.Windows.Diagnostics.FunctionFailureCatalog.StageCode(exception.Message),
+                NativeErrorCode=exception is FloatDesk.Windows.DesktopSessions.DesktopSessionOperationException native?native.NativeErrorCode:exception is System.ComponentModel.Win32Exception win32?win32.NativeErrorCode:0,
+                ParentProbe=(exception as FloatDesk.Windows.DesktopSessions.DesktopSessionOperationException)?.ParentProbe,
+                RequestedSessionId=(exception as FloatDesk.Windows.DesktopSessions.DesktopSessionOperationException)?.RequestedSessionId
+            };
         }
         catch
         {

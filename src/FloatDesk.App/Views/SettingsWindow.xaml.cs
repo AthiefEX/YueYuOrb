@@ -50,6 +50,7 @@ public partial class SettingsWindow : Window
         _desktopSessionActions;
     private SettingsViewModel _viewModel;
     private bool _applyInProgress;
+    private (AppTheme Theme, bool Dark) _appliedWheelPillTheme;
 
     public event Action<AppSettings>? Applied;
 
@@ -70,11 +71,21 @@ public partial class SettingsWindow : Window
         FloatDesk.Windows.Network.SteamNetworkController? steamNetwork = null,
         FloatDesk.Core.Assistant.IAssistantStore? assistantStore = null,
         FloatDesk.Core.Assistant.IAssistantCredentialStore? assistantCredentials = null,
-        Action? openAssistant = null)
+        Action? openAssistant = null,
+        FloatDesk.Infrastructure.Diagnostics.FileLogger? diagnosticLogger = null,
+        Func<IReadOnlyDictionary<string,object?>>? supportInfo = null,
+        Action? openBrowser = null,
+        Func<Guid, CancellationToken, Task>? refreshSharedDrives = null,
+        Func<FloatDesk.Windows.Diagnostics.EnvironmentFeatureScope, string?, Task>? reportEnvironmentFailure = null,
+        CompatibilityService? compatibilityService = null)
     {
         InitializeComponent();
+        SourceInitialized += OnSettingsWindowSourceInitialized;
         GlassWindowFrame.Prepare(this);
         _settings = settings;
+        _refreshSharedDrives = refreshSharedDrives;
+        _reportEnvironmentFailure = reportEnvironmentFailure;
+        SettingsWheelRouting.Enable(this);
         _audioService = audioService;
         _paths = paths;
         _currentAppPath = currentAppPath;
@@ -108,23 +119,27 @@ public partial class SettingsWindow : Window
             ocrLanguages: getOcrLanguages());
         _viewModel.LauncherIconProvider = _launcherIconProvider;
         DataContext = _viewModel;
+        var theme = (AppTheme)_viewModel.ThemeIndex;
+        _appliedWheelPillTheme = (theme, ThemeService.IsDarkActive(theme));
+        UpdateWheelPillThemeTabs(_appliedWheelPillTheme.Dark);
         ApplyTranslationProviderLayout();
         Loaded += OnSettingsWindowLoaded;
         DataContextChanged += OnAudioDataContextChanged;
-        InitializeResourceUsageSettings();
-        InitializeDesktopSessionsSettings();
-        InitializeAutomationSettings();
-        OrganizeSettingsNavigation();
-        InitializeNetworkSettings(steamNetwork);
-        InitializeUserDataAndBackgroundSettings();
-        InitializeAssistantSettings(assistantStore, assistantCredentials, openAssistant);
-        Closing += (_, args) =>
+        PermissionBadgeText.Text = AdministratorStartup.IsElevated() ? "管理员权限" : "普通权限";
+        InitializeFeaturePages(steamNetwork, assistantStore, assistantCredentials, openAssistant,
+            openBrowser, diagnosticLogger, supportInfo, compatibilityService);
+        ObserveEditableSettings(_viewModel, true);
+        ThemeService.ThemeApplied += OnWheelPillThemeApplied;
+        Closed += (_, _) =>
+        {
+            ThemeService.ThemeApplied -= OnWheelPillThemeApplied;
+            ObserveEditableSettings(_viewModel, false);
+        };
+        Closing += (_, _) =>
         {
             CancelLauncherDrop();
             CancelTranslationTest();
             ResetTranslationCredentialIntent();
-            args.Cancel = true;
-            Hide();
         };
     }
 
@@ -150,8 +165,12 @@ public partial class SettingsWindow : Window
         ref bool handled)
     {
         const int WmNcHitTest = 0x0084;
+        const int WmNcMouseMove = 0x00A0;
+        const int WmNcMouseLeave = 0x02A2;
         const int HtMaxButton = 9;
-        if (message != WmNcHitTest || MaximizeSettingsButton is null)
+        if (message == WmNcMouseMove || message == WmNcMouseLeave)
+            GlassWindowFrame.SetIsSnapHover(MaximizeSettingsButton, message == WmNcMouseMove && wParam == HtMaxButton);
+        if (message != WmNcHitTest || !MaximizeSettingsButton.IsVisible)
             return nint.Zero;
 
         var packed = lParam.ToInt64();
@@ -271,10 +290,12 @@ public partial class SettingsWindow : Window
                     out var validationError))
             {
                 SaveStatusText.Text = validationError;
+                SaveStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SettingsWarningBrush");
                 return;
             }
             CancelLauncherDrop();
             _applyInProgress = true;
+            SaveStatusText.Text = "正在保存设置…";
             EnsureTranslationCredentialIntentTarget();
             AppSettings? savedSnapshot = null;
             var stagedApiKey = TranslationApiKeyBox.Password;
@@ -298,6 +319,8 @@ public partial class SettingsWindow : Window
             SaveStatusText.Text = result.Success
                 ? result.Message ?? "已保存。"
                 : result.Message ?? "保存失败。";
+            SaveStatusText.SetResourceReference(TextBlock.ForegroundProperty,
+                result.Success ? "SettingsSuccessBrush" : "SettingsDangerBrush");
             var settingsSaved = result.Success ||
                 result.ErrorCode is
                     "TranslationKeySaveFailed" or
@@ -324,6 +347,7 @@ public partial class SettingsWindow : Window
         catch (Exception exception)
         {
             SaveStatusText.Text = $"保存失败：{exception.GetType().Name}";
+            SaveStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SettingsDangerBrush");
         }
         finally
         {
@@ -333,18 +357,7 @@ public partial class SettingsWindow : Window
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
-        CancelLauncherDrop();
-        CancelTranslationTest();
-        ResetTranslationCredentialIntent();
-        _viewModel = SettingsViewModel.From(
-            _settings.Current,
-            ocrLanguages: _getOcrLanguages());
-        _viewModel.LauncherIconProvider = _launcherIconProvider;
-        DataContext = _viewModel;
-        ApplyTranslationProviderLayout();
-        RefreshDesktopSessionsPage();
-        Hide();
-        _ = RefreshTranslationKeyStatusAsync();
+        Close();
     }
 
     private void OnTranslationProviderSelectionChanged(
@@ -500,12 +513,65 @@ public partial class SettingsWindow : Window
     private void ApplyReloadedViewModel(SettingsViewModel viewModel)
     {
         CancelLauncherDrop();
+        ObserveEditableSettings(_viewModel, false);
         _viewModel = viewModel;
         _viewModel.SetResourceGpuDevices(_resourceGpuDevices);
         _viewModel.LauncherIconProvider = _launcherIconProvider;
         DataContext = _viewModel;
+        UpdateWheelPillThemeTabs(ThemeService.IsDarkActive((AppTheme)_viewModel.ThemeIndex));
         ApplyTranslationProviderLayout();
         RefreshDesktopSessionsPage();
+        ObserveEditableSettings(_viewModel, true);
+    }
+
+    private void ObserveEditableSettings(SettingsViewModel model, bool observe)
+    {
+        foreach (var collection in new System.Collections.Specialized.INotifyCollectionChanged[] { model.Launchers, model.InputRules, model.BrowserSites })
+        {
+            if (observe) collection.CollectionChanged += OnEditableCollectionChanged;
+            else collection.CollectionChanged -= OnEditableCollectionChanged;
+        }
+        if (observe) model.PropertyChanged += OnEditableSettingChanged;
+        else model.PropertyChanged -= OnEditableSettingChanged;
+    }
+
+    private void OnEditableCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) =>
+        ShowPendingSettings();
+
+    private void OnEditableSettingChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SettingsViewModel.ThemeIndex))
+            UpdateWheelPillThemeTabs(ThemeService.IsDarkActive((AppTheme)_viewModel.ThemeIndex));
+
+        if (e.PropertyName is not (nameof(SettingsViewModel.HasSavedTranslationKey)
+            or nameof(SettingsViewModel.LauncherIconProvider)
+            or nameof(SettingsViewModel.AudioDeviceStatus)
+            or nameof(SettingsViewModel.SelectedAudioGroup)
+            or nameof(SettingsViewModel.SelectedAudioGroupDevice)))
+            ShowPendingSettings();
+    }
+
+    private void OnWheelPillThemeApplied(AppTheme theme, bool dark)
+    {
+        if (_appliedWheelPillTheme == (theme, dark))
+            return;
+
+        _appliedWheelPillTheme = (theme, dark);
+        UpdateWheelPillThemeTabs(dark);
+    }
+
+    private void UpdateWheelPillThemeTabs(bool dark)
+    {
+        WheelPillLightTab.Header = dark ? "浅色模式" : "浅色模式（当前）";
+        WheelPillDarkTab.Header = dark ? "深色模式（当前）" : "深色模式";
+        WheelPillThemeTabs.SelectedItem = dark ? WheelPillDarkTab : WheelPillLightTab;
+    }
+
+    private void ShowPendingSettings()
+    {
+        if (_applyInProgress) return;
+        SaveStatusText.Text = "有未保存的修改";
+        SaveStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SettingsWarningBrush");
     }
 
     private async Task RefreshTranslationKeyStatusAsync()
@@ -837,26 +903,19 @@ public partial class SettingsWindow : Window
             _viewModel.Launchers.Remove(item);
     }
 
-    private void OnAddLauncherToWheelClick(object sender, RoutedEventArgs e) =>
-        SetLauncherWheelVisibility(showInWheel: true);
-
-    private void OnRemoveLauncherFromWheelClick(object sender, RoutedEventArgs e) =>
-        SetLauncherWheelVisibility(showInWheel: false);
-
-    private void SetLauncherWheelVisibility(bool showInWheel)
+    private void OnLauncherAddMenuClick(object sender, RoutedEventArgs e)
     {
-        if (LauncherGrid.SelectedItem is not LauncherItem selected)
+        if (sender is Button { ContextMenu: { } menu } button)
         {
-            SaveStatusText.Text = "请先在列表中选择一个快捷应用。";
-            return;
+            menu.PlacementTarget = button;
+            menu.IsOpen = true;
         }
-        if (selected.ShowInWheel == showInWheel)
-        {
-            SaveStatusText.Text = showInWheel
-                ? "所选应用已在轮盘中。"
-                : "所选应用已在底部应用坞中。";
-            return;
-        }
+    }
+
+    private void OnLauncherWheelToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { DataContext: LauncherItem selected, IsChecked: bool showInWheel } ||
+            selected.ShowInWheel == showInWheel) return;
         var index = _viewModel.Launchers.IndexOf(selected);
         if (index < 0)
             return;

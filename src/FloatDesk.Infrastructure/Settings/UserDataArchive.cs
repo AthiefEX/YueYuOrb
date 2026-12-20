@@ -9,9 +9,10 @@ namespace FloatDesk.Infrastructure.Settings;
 public static class UserDataArchive
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
-    private static readonly string[] Assets = ["assets/orb.png", "assets/background.png", "assistant/background.png"];
-    private static readonly string[] ManagedFiles = ["settings.json", "settings.json.bak", "data/notes.db", "data/notes.db-wal", "data/notes.db-shm", "assets/orb.png", "assets/background.png",
-        "assistant/assistant.db", "assistant/assistant.db-wal", "assistant/assistant.db-shm", "assistant/background.png"];
+    private static readonly string[] Assets = ["assets/orb.png", "assets/background.png", "assets/background-assistant.png",
+        "assets/background-notes.png", "assets/background-browser.png", "assistant/background.png"];
+    private static readonly string[] ManagedFiles = ["settings.json", "settings.json.bak", "data/notes.db", "data/notes.db-wal", "data/notes.db-shm",
+        .. Assets, "assistant/assistant.db", "assistant/assistant.db-wal", "assistant/assistant.db-shm"];
     private static readonly HashSet<string> Entries = new(["manifest.json", "settings.json", "notes.db", "assistant/assistant.db", .. Assets], StringComparer.Ordinal);
     private sealed record Pending(string Action);
     private sealed record Manifest(int Version, bool IncludesCredentials = false, bool IncludesVirtualMachines = false);

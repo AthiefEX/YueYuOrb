@@ -24,10 +24,6 @@ internal sealed class VmConnectSurface : FrameworkElement, IDisposable
     private int _right;
     private int _bottom;
     private int _originalExStyle;
-    private int _originalStyle;
-    private int _originalRenderingPolicy;
-    private bool _hasOriginalRenderingPolicy;
-    private nint _originalOwner;
     private Window? _owner;
     private bool _attached;
     private bool _disposed;
@@ -74,9 +70,6 @@ internal sealed class VmConnectSurface : FrameworkElement, IDisposable
         _bottom = Math.Max(0, frame.Bottom - pane.Bottom);
         _owner = Window.GetWindow(this) ?? throw new InvalidOperationException("控制台窗口尚未就绪。");
         _originalExStyle = GetWindowLong(_console, -20);
-        _originalStyle = GetWindowLong(_console, -16);
-        _hasOriginalRenderingPolicy = DwmGetWindowAttribute(_console, 2, out _originalRenderingPolicy, 4) == 0;
-        _originalOwner = GetWindowLongPtr(_console, -8);
         Marshal.SetLastPInvokeError(0);
         if (SetWindowLongPtr(_console, -8, new WindowInteropHelper(_owner).Handle) == 0 && Marshal.GetLastWin32Error() != 0)
             throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -193,14 +186,10 @@ internal sealed class VmConnectSurface : FrameworkElement, IDisposable
             _owner.Activated -= OnOwnerMoved;
         }
         if (!OwnsWindow()) return;
+        NativeConsoleStartupGuard.ConcealWindow(_console);
         ShowWindow(_console, 0);
-        if (_attached)
-        {
-            _ = SetWindowLong(_console, -16, _originalStyle);
-            if (_hasOriginalRenderingPolicy) _ = DwmSetWindowAttribute(_console, 2, ref _originalRenderingPolicy, 4);
-            _ = SetWindowLongPtr(_console, -8, _originalOwner);
-            _ = SetWindowLong(_console, -20, _originalExStyle);
-        }
+        // This surface owns the console's closing lifecycle. Restoring native
+        // chrome/owner before WM_CLOSE lets VMConnect briefly expose a new frame.
         CloseConsole();
     }
 

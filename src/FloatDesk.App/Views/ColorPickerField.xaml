@@ -17,19 +17,19 @@
             <ColumnDefinition Width="44" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
-        <Button x:Name="SwatchButton" Margin="0,0,8,0" Padding="3" MinHeight="32"
+        <Button x:Name="SwatchButton" Margin="0,0,8,0" Padding="3" MinHeight="38" Style="{DynamicResource SettingsColorSwatchButtonStyle}"
                 Click="OpenPicker" AutomationProperties.Name="选择颜色" ToolTip="选择颜色">
-            <Border Background="{StaticResource CheckerBrush}" Width="26" Height="22">
-                <Border x:Name="SwatchPreview" />
+            <Border Background="{StaticResource CheckerBrush}" Width="26" Height="24" CornerRadius="5">
+                <Border x:Name="SwatchPreview" CornerRadius="5" />
             </Border>
         </Button>
         <TextBox x:Name="HexTextBox" Grid.Column="1" VerticalContentAlignment="Center"
-                 MinHeight="32" TextChanged="HexTextChanged"
+                 MinHeight="38" TextChanged="HexTextChanged"
                  Style="{DynamicResource SettingsTextBoxStyle}"
                  AutomationProperties.Name="十六进制颜色" ToolTip="#RRGGBB 或 #AARRGGBB" />
         <Popup x:Name="PickerPopup" Placement="Bottom" PlacementTarget="{Binding ElementName=SwatchButton}"
                StaysOpen="False" AllowsTransparency="True" Opened="PickerOpened" Closed="PickerClosed">
-            <Border x:Name="PopupCard" Width="280" Padding="12" CornerRadius="10" BorderThickness="1"
+            <Border x:Name="PopupCard" Width="280" Padding="12" Style="{DynamicResource FloatingSurfaceStyle}" TextElement.Foreground="{DynamicResource SettingsInkBrush}"
                     PreviewKeyDown="PopupKeyDown">
                 <StackPanel>
                     <TextBlock Text="选择颜色" FontWeight="SemiBold" Margin="0,0,0,8" />
@@ -61,16 +61,16 @@
                         </Canvas>
                     </Grid>
                     <TextBlock Text="色相" Margin="0,8,0,0" />
-                    <Slider x:Name="HueSlider" Minimum="0" Maximum="360" SmallChange="1" LargeChange="30"
+                    <Slider x:Name="HueSlider" Style="{DynamicResource SettingsSliderStyle}" Minimum="0" Maximum="360" SmallChange="1" LargeChange="30"
                             ValueChanged="ChannelChanged" AutomationProperties.Name="色相（0 到 360）" />
                     <TextBlock Text="饱和度" />
-                    <Slider x:Name="SaturationSlider" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
+                    <Slider x:Name="SaturationSlider" Style="{DynamicResource SettingsSliderStyle}" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
                             ValueChanged="ChannelChanged" AutomationProperties.Name="饱和度" />
                     <TextBlock Text="明度" />
-                    <Slider x:Name="BrightnessSlider" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
+                    <Slider x:Name="BrightnessSlider" Style="{DynamicResource SettingsSliderStyle}" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
                             ValueChanged="ChannelChanged" AutomationProperties.Name="明度" />
                     <TextBlock Text="不透明度" />
-                    <Slider x:Name="AlphaSlider" Minimum="0" Maximum="255" SmallChange="1" LargeChange="16"
+                    <Slider x:Name="AlphaSlider" Style="{DynamicResource SettingsSliderStyle}" Minimum="0" Maximum="255" SmallChange="1" LargeChange="16"
                             TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="ChannelChanged"
                             AutomationProperties.Name="不透明度（0 到 255）" />
                     <Border Background="{StaticResource CheckerBrush}" Height="26" Margin="0,6">

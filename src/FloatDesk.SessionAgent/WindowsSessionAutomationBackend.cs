@@ -67,13 +67,19 @@ public sealed class WindowsSessionAutomationBackend :
         };
 
     private readonly IScreenCapture _capture;
+    private readonly uint _expectedSessionId;
+    private readonly uint _hostSessionId;
     private readonly object _heldKeysSync = new();
     private readonly HashSet<ushort> _heldKeys = [];
 
     public WindowsSessionAutomationBackend(
-        IScreenCapture? capture = null)
+        IScreenCapture? capture = null,
+        uint expectedSessionId = 0,
+        uint hostSessionId = 0)
     {
         _capture = capture ?? new GdiScreenCapture();
+        _expectedSessionId = expectedSessionId;
+        _hostSessionId = hostSessionId;
     }
 
     public async Task<CommandResult> WaitForWindowAsync(
@@ -94,7 +100,7 @@ public sealed class WindowsSessionAutomationBackend :
         while (DateTimeOffset.UtcNow < command.DeadlineUtc)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (DesktopInputDiagnostics.IsReady() && FindWindow(title, processName) != IntPtr.Zero)
+            if (IsAutomationReady() && FindWindow(title, processName) != IntPtr.Zero)
                 return Succeeded(command);
             await Task.Delay(
                 TimeSpan.FromMilliseconds(200),
@@ -109,6 +115,8 @@ public sealed class WindowsSessionAutomationBackend :
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (!IsAutomationReady())
+            return Task.FromResult(Failed(command, "InputSessionMismatch"));
         if (IsCoordinateStrategy(command.Parameters))
         {
             if (!TryReadInt(command.Parameters, "x", out var x) ||
@@ -162,8 +170,8 @@ public sealed class WindowsSessionAutomationBackend :
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!DesktopInputDiagnostics.IsReady())
-            return Task.FromResult(Failed(command, "InputDesktopNotReady"));
+        if (!IsAutomationReady())
+            return Task.FromResult(Failed(command, "InputSessionMismatch"));
         if (!command.Parameters.TryGetValue("text", out var text))
             return Task.FromResult(Failed(command, "TextMissing"));
 
@@ -200,8 +208,8 @@ public sealed class WindowsSessionAutomationBackend :
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!DesktopInputDiagnostics.IsReady())
-            return Task.FromResult(Failed(command, "InputDesktopNotReady"));
+        if (!IsAutomationReady())
+            return Task.FromResult(Failed(command, "InputSessionMismatch"));
         if (!command.Parameters.TryGetValue("keys", out var keys) ||
             !TrySendKeySequence(keys))
         {
@@ -215,6 +223,9 @@ public sealed class WindowsSessionAutomationBackend :
         SessionCommand command,
         CancellationToken cancellationToken)
     {
+        if (!IsAutomationReady())
+            return Failed(command, "InputSessionMismatch");
+
         if (!TryReadInt(
                 command.Parameters,
                 "left",
@@ -290,6 +301,10 @@ public sealed class WindowsSessionAutomationBackend :
     public Task ReleaseHeldInputAsync(
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsAutomationReady())
+            return Task.CompletedTask;
+
         ushort[] keys;
         lock (_heldKeysSync)
         {
@@ -498,7 +513,7 @@ public sealed class WindowsSessionAutomationBackend :
             out key);
     }
 
-    private static AutomationElement? FindElement(
+    private AutomationElement? FindElement(
         IReadOnlyDictionary<string, string> parameters)
     {
         try
@@ -549,9 +564,12 @@ public sealed class WindowsSessionAutomationBackend :
             var condition = conditions.Count == 1
                 ? conditions[0]
                 : new AndCondition(conditions.ToArray());
-            return AutomationElement.RootElement.FindFirst(
+            var element = AutomationElement.RootElement.FindFirst(
                 TreeScope.Descendants,
                 condition);
+            return element is not null && IsElementInBoundSession(element)
+                ? element
+                : null;
         }
         catch
         {
@@ -596,7 +614,7 @@ public sealed class WindowsSessionAutomationBackend :
         }
     }
 
-    private static IntPtr FindWindow(
+    private IntPtr FindWindow(
         string? title,
         string? processName)
     {
@@ -620,17 +638,27 @@ public sealed class WindowsSessionAutomationBackend :
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(processName))
+            var threadId = GetWindowThreadProcessId(
+                window,
+                out var processId);
+            if (threadId == 0)
+                return true;
+
+            try
             {
-                var threadId = GetWindowThreadProcessId(
-                    window,
-                    out var processId);
-                if (threadId == 0)
-                    return true;
-                try
+                using var process = Process.GetProcessById(
+                    checked((int)processId));
+                if (_expectedSessionId != 0 &&
+                    !SessionIsolationPolicy.IsAutomationSessionAllowed(
+                        checked((uint)process.SessionId),
+                        _expectedSessionId,
+                        _hostSessionId))
                 {
-                    using var process = Process.GetProcessById(
-                        checked((int)processId));
+                    return true;
+                }
+
+                if (!string.IsNullOrWhiteSpace(processName))
+                {
                     var currentName = Path
                         .GetFileNameWithoutExtension(process.ProcessName);
                     var expected = Path.GetFileNameWithoutExtension(
@@ -642,17 +670,42 @@ public sealed class WindowsSessionAutomationBackend :
                     {
                         return true;
                     }
+
                 }
-                catch
-                {
-                    return true;
-                }
+            }
+            catch
+            {
+                return true;
             }
 
             result = window;
             return false;
         }, IntPtr.Zero);
         return result;
+    }
+
+    private bool IsAutomationReady() =>
+        DesktopInputDiagnostics.IsReady(_expectedSessionId, _hostSessionId);
+
+    private bool IsElementInBoundSession(AutomationElement element)
+    {
+        if (_expectedSessionId == 0)
+            return true;
+
+        try
+        {
+            using var process = Process.GetProcessById(element.Current.ProcessId);
+            return SessionIsolationPolicy.IsAutomationSessionAllowed(
+                checked((uint)process.SessionId),
+                _expectedSessionId,
+                _hostSessionId);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or InvalidOperationException or
+            System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static bool IsCoordinateStrategy(

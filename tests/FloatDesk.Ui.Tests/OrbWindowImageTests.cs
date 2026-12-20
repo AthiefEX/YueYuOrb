@@ -177,6 +177,45 @@ public sealed class OrbWindowImageTests
     }
 
     [Fact(Timeout = 10_000)]
+    public async Task OrbAppearanceStyleSwitchesBetweenCloudMoonAndClassicEmerald()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var window = new OrbWindow(
+                () => { }, _ => { }, () => { }, () => { },
+                () => { }, () => { }, () => { }, () => { },
+                Path.Combine(Path.GetTempPath(), $"missing-orb-{Guid.NewGuid():N}.png"));
+            try
+            {
+                var defaults = AppSettings.CreateDefault();
+                window.ApplySettings(defaults);
+                Assert.Equal(Visibility.Visible, Assert.IsType<Viewbox>(window.FindName("CloudMoonSurface")).Visibility);
+                Assert.Equal(Visibility.Collapsed, Assert.IsType<TextBlock>(window.FindName("FallbackText")).Visibility);
+
+                window.ApplySettings(defaults with { Orb = defaults.Orb with { ShowClock = true } });
+                Assert.Equal(Visibility.Collapsed, Assert.IsType<Viewbox>(window.FindName("CloudMoonSurface")).Visibility);
+                Assert.Equal(Visibility.Visible, Assert.IsType<System.Windows.Shapes.Path>(window.FindName("ClockMoonAccent")).Visibility);
+
+                window.ApplySettings(defaults with
+                {
+                    Orb = defaults.Orb with { AppearanceStyle = OrbAppearanceStyle.ClassicEmerald, ShowClock = false }
+                });
+                Assert.Equal(Visibility.Collapsed, Assert.IsType<Viewbox>(window.FindName("CloudMoonSurface")).Visibility);
+                Assert.Equal(Visibility.Visible, Assert.IsType<TextBlock>(window.FindName("FallbackText")).Visibility);
+            }
+            catch (Exception exception) { failure = exception; }
+            finally { window.Close(); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "STA test thread timed out.");
+        await Task.CompletedTask;
+        if (failure is not null)
+            throw new Xunit.Sdk.XunitException(failure.ToString());
+    }
+
+    [Fact(Timeout = 10_000)]
     public async Task ClockHasNoBackdropOrOutline()
     {
         Exception? failure = null;

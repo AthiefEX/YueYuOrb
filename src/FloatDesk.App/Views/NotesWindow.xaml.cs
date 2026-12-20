@@ -18,6 +18,8 @@ public partial class NotesWindow : Window, IDisposable
     private bool _editorLoading;
     private bool _recycleBin;
     private bool _dirty;
+    private bool _closing;
+    private bool _allowClose;
     private long _editRevision;
 
     public NotesWindow(INoteRepository repository)
@@ -38,6 +40,7 @@ public partial class NotesWindow : Window, IDisposable
             await RefreshListAsync();
         };
         Closing += OnClosing;
+        Closed += (_, _) => { _saveTimer.Stop(); _searchTimer.Stop(); };
         StateChanged += (_, _) => UpdateWindowStateVisuals();
         UpdateWindowStateVisuals();
         Loaded += async (_, _) => await RefreshListAsync();
@@ -86,7 +89,6 @@ public partial class NotesWindow : Window, IDisposable
     private void UpdateWindowStateVisuals()
     {
         var isMaximized = WindowState == WindowState.Maximized;
-        NotesMaximizeGlyph.Text = isMaximized ? "\uE923" : "\uE922";
         NotesMaximizeRestoreButton.ToolTip = isMaximized ? "还原" : "最大化";
         System.Windows.Automation.AutomationProperties.SetName(
             NotesMaximizeRestoreButton,
@@ -405,24 +407,36 @@ public partial class NotesWindow : Window, IDisposable
 
     private async void OnClosing(object? sender, CancelEventArgs e)
     {
+        if (_allowClose) return;
         e.Cancel = true;
+        if (_closing) return;
+        _closing = true;
         _saveTimer.Stop();
-        var saved = await SaveCurrentAsync(showFailure: true);
-        if (!saved && _dirty)
+        _searchTimer.Stop();
+        try
         {
-            var answer = MessageBox.Show(
-                this,
-                "笔记尚未保存。要另存为文本后关闭，还是返回继续处理？\n\n是：另存为文本\n否：返回",
-                "笔记尚未保存",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-            if (answer == MessageBoxResult.Yes)
-                OnExportClick(this, new RoutedEventArgs());
-            Show();
-            Activate();
-            return;
+            var saved = await SaveCurrentAsync(showFailure: true);
+            if (!saved && _dirty)
+            {
+                var answer = MessageBox.Show(
+                    this,
+                    "笔记尚未保存。要另存为文本后关闭，还是返回继续处理？\n\n是：另存为文本\n否：返回",
+                    "笔记尚未保存",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (answer == MessageBoxResult.Yes)
+                    OnExportClick(this, new RoutedEventArgs());
+                Show();
+                Activate();
+                return;
+            }
+            // WPF does not allow reentrant Close, even when saving completes synchronously.
+            await Dispatcher.Yield(DispatcherPriority.Normal);
+            if (_dirty) return;
+            _allowClose = true;
+            Close();
         }
-        Hide();
+        finally { _closing = false; }
     }
 
     private static string SanitizeFileName(string value)

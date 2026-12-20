@@ -15,12 +15,23 @@ internal sealed partial class AppRuntime
     private Task _nightDimmingSave = Task.CompletedTask;
     private NightDimmingPreference? _nightDimmingPreference;
 
+    private void DisposeBrightnessModule()
+    {
+        _translationRuntime.SubtitleStateChanged -= OnNightSubtitleChanged;
+        _nightMode?.Dispose();
+        _brightnessWindow?.Close();
+        // A final dimming save can continue without the dispatcher.
+        try { _nightDimmingSave.Wait(TimeSpan.FromSeconds(5)); }
+        catch (AggregateException) { }
+        _brightness.Dispose();
+    }
+
     private void InitializeBrightness()
     {
         _nightDimmingPreference = new(_settings);
         _nightMode = new(System.Windows.Application.Current.Dispatcher);
         _nightMode.SetDimmingPercent(_settings.Current.Brightness.NightDimmingPercent);
-        _nightMode.Changed += () => _panel?.SetNightModeEnabled(_nightMode.IsEnabled);
+        _nightMode.Changed += () => { _panel?.SetNightModeEnabled(_nightMode.IsEnabled);_ = _logger.WriteAsync("night-mode.changed",new Dictionary<string,object?> { ["enabled"]=_nightMode.IsEnabled,["percent"]=_nightDimmingPreference?.Resolve()??_settings.Current.Brightness.NightDimmingPercent, ["mode"] = _nightMode.UsesFullscreenColor ? "FullscreenColor" : "CompatibilityMask" }); };
         _coordinator!.CapturePauseFactory = () => _nightMode.Suspend();
         _translationRuntime.SubtitleStateChanged += OnNightSubtitleChanged;
         _coordinator.WindowCreated += window => window.IsVisibleChanged += (_, _) => _nightMode.RaiseControls();
@@ -96,20 +107,6 @@ internal sealed partial class AppRuntime
         if (!result.Success && !_disposed)
             _ = System.Windows.Application.Current.Dispatcher.BeginInvoke(() =>
                 ShowBrightnessMessage("降暗程度保存失败，请重新调整后重试。"));
-    }
-    private bool HandleBrightnessHotkey(HotkeyAction action)
-    {
-        switch (action)
-        {
-            case HotkeyAction.BrightnessPanel: OpenBrightnessControls(); break;
-            case HotkeyAction.BrightnessPreset: _ = ChangeBrightnessAsync(_settings.Current.Brightness.TargetPercent, false); break;
-            case HotkeyAction.BrightnessUp: _ = ChangeBrightnessAsync(_settings.Current.Brightness.StepPercent, true); break;
-            case HotkeyAction.BrightnessDown: _ = ChangeBrightnessAsync(-_settings.Current.Brightness.StepPercent, true); break;
-            case HotkeyAction.ToggleNightMode: ToggleNightMode(); break;
-            case HotkeyAction.RecoverBrightness: RecoverBrightness(); break;
-            default: return false;
-        }
-        return true;
     }
     private async Task ChangeBrightnessAsync(int value, bool relative)
     {

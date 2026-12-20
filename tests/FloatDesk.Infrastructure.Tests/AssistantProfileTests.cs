@@ -16,9 +16,25 @@ public sealed class AssistantProfileTests
     }
 
     [Fact]
-    public void SearchMustUseExplicitEnabledProfileAndNamesAreValidated()
+    public void SearchInheritsGlobalUnlessAnExplicitProfileIsConfigured()
     {
-        Assert.Throws<InvalidOperationException>(() => AssistantConnections.Search(new() { SearchEnabled = true }));
+        var settings = new AssistantSettings { SearchEnabled = true, Endpoint = "https://global.test/v1", Model = "global" };
+        var inherited = AssistantConnections.Search(settings);
+        Assert.Equal(settings.Endpoint, inherited.Endpoint);
+        Assert.Equal(settings.Model, inherited.Model);
+
+        var profile = new AssistantApiProfile(Guid.NewGuid(), "search", "https://search.test/v1", "search-model", true);
+        var overridden = settings with { Profiles = [profile], SearchProfileId = profile.Id };
+        Assert.Equal(profile.Model, AssistantConnections.Search(overridden).Model);
+        Assert.Throws<InvalidOperationException>(() => AssistantConnections.Search(overridden with
+        {
+            Profiles = [profile with { Enabled = false }]
+        }));
+    }
+
+    [Fact]
+    public void AssistantNamesAreValidated()
+    {
         Assert.NotEmpty(AssistantSettingsValidator.Validate(new() { DisplayName = "bad\nname" }));
         Assert.NotEmpty(AssistantSettingsValidator.Validate(new() { WindowTitle = "" }));
     }

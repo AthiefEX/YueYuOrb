@@ -40,7 +40,11 @@ public sealed record SessionBrokerResponse(
     uint ProcessId,
     DateTimeOffset ProcessStartedAtUtc,
     byte[]? BootstrapSecret,
-    string? ErrorCode);
+    string? ErrorCode)
+{
+    public ParentChildSessionProbeResult? ParentProbe { get; init; }
+    public uint? RequestedSessionId { get; init; }
+}
 
 public interface ISessionBrokerAgentLauncher
 {
@@ -99,6 +103,10 @@ public sealed class SessionBrokerClient : IChildSessionAgentBootstrapper
                 "The session broker returned no response.");
         if (!response.Accepted)
         {
+            if (response.ParentProbe is { } probe && response.RequestedSessionId == windowsSessionId)
+                throw new DesktopSessionOperationException(response.ErrorCode ?? "SessionBrokerRejected", "BrokerParentProbe",
+                    response.ErrorCode ?? "SessionBrokerRejected", probe.NativeError)
+                { ParentProbe = probe, RequestedSessionId = windowsSessionId };
             throw new InvalidOperationException(
                 response.ErrorCode ?? "SessionBrokerRejected");
         }
@@ -210,6 +218,11 @@ public sealed class SessionBrokerServer
                 request,
                 caller,
                 handshakeTimeout.Token).ConfigureAwait(false);
+        }
+        catch (DesktopSessionOperationException exception)
+        {
+            response = Rejected(exception.Code) with
+            { ParentProbe = exception.ParentProbe, RequestedSessionId = exception.RequestedSessionId };
         }
         catch (Exception exception) when (
             exception is InvalidOperationException or

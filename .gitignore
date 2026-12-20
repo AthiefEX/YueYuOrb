@@ -6,3 +6,4 @@ artifacts/
 work/
 TestResults/
 *.user
+*_wpftmp.csproj

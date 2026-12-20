@@ -87,6 +87,41 @@ public sealed class AssistantApiClientTests
         { await foreach (var _ in new AssistantApiClient(http).StreamAsync(new(new() { Endpoint = "https://example.test/v1", Model = "test" }, [], null), CancellationToken.None)) { } });
     }
 
+    [Theory]
+    [InlineData("data: [DONE]\n\n")]
+    [InlineData("data: [DONE]")]
+    [InlineData("data: {\"choices\":[{\"finish_reason\":\"stop\"}]}")]
+    public async Task StreamingUsageFrameAndDifferentTerminalFramesComplete(string terminalFrame)
+    {
+        const string textFrame = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n";
+        const string usageFrame = "data: {\"choices\":[],\"usage\":{\"completion_tokens\":2}}\n\n";
+        using var http = new HttpClient(new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        { Content = new StringContent(textFrame + usageFrame + terminalFrame, Encoding.UTF8, "text/event-stream") })));
+        var deltas = new List<AssistantChatDelta>();
+        await foreach (var delta in new AssistantApiClient(http).StreamAsync(new(new()
+        { Endpoint = "https://example.test/v1", Model = "test" }, [], null), CancellationToken.None)) deltas.Add(delta);
+
+        Assert.Equal("你好", string.Concat(deltas.Select(delta => delta.Text)));
+        Assert.True(deltas[^1].IsComplete);
+    }
+
+    [Fact]
+    public async Task ThinkingAndStreamFramingDoNotConsumeAnswerBudget()
+    {
+        var thinkingFrame = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"" + new string('x', 125) + "\"}}]}\n\n";
+        var events = string.Concat(Enumerable.Repeat(thinkingFrame, 500)) +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"最终正文\"}}]}\n\ndata: [DONE]\n\n";
+        using var http = new HttpClient(new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        { Content = new StringContent(events, Encoding.UTF8, "text/event-stream") })));
+        var deltas = new List<AssistantChatDelta>();
+        await foreach (var delta in new AssistantApiClient(http).StreamAsync(new(new()
+        { Endpoint = "https://example.test/v1", Model = "test", MaxResponseCharacters = 1000 }, [], null), CancellationToken.None)) deltas.Add(delta);
+
+        Assert.Equal("最终正文", string.Concat(deltas.Select(delta => delta.Text)));
+        Assert.Equal(16000, deltas.Sum(delta => delta.Thinking.Length));
+        Assert.True(deltas[^1].IsComplete);
+    }
+
     private sealed class Handler(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     { protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => respond(request); }
 }

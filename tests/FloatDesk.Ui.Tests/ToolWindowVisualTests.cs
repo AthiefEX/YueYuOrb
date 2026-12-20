@@ -61,23 +61,35 @@ public sealed class ToolWindowVisualTests
     }
 
     [Fact]
-    public void TrayIconUsesCrescentAndOrbInsteadOfTextMark()
+    public void TrayUsesTheBrandIconWithAllSixPngFrames()
     {
-        var source = File.ReadAllText(FindRepoFile(
-            "src/FloatDesk.App/Bootstrap/TrayService.cs"));
+        var source = File.ReadAllText(FindRepoFile("src/FloatDesk.App/Bootstrap/TrayService.cs"));
+        Assert.Contains("GetManifestResourceStream(\"YueYuOrb.ico\")", source, StringComparison.Ordinal);
 
-        Assert.DoesNotContain(
-            "DrawString(\"FD\"",
-            source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "FillEllipse",
-            source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "GraphicsPath",
-            source,
-            StringComparison.Ordinal);
+        using var file = File.OpenRead(FindRepoFile("src/FloatDesk.App/Assets/YueYuOrb.ico"));
+        using var icon = new BinaryReader(file);
+        Assert.Equal(0, icon.ReadUInt16());
+        Assert.Equal(1, icon.ReadUInt16());
+        int[] sizes = [16, 24, 32, 48, 64, 256];
+        Assert.Equal(sizes.Length, icon.ReadUInt16());
+        foreach (var size in sizes)
+        {
+            Assert.Equal(size % 256, icon.ReadByte());
+            Assert.Equal(size % 256, icon.ReadByte());
+            Assert.Equal(0, icon.ReadUInt16());
+            Assert.Equal(1, icon.ReadUInt16());
+            Assert.Equal(32, icon.ReadUInt16());
+            var length = icon.ReadUInt32();
+            var offset = icon.ReadUInt32();
+            var nextEntry = file.Position;
+            Assert.InRange(offset + (long)length, 0, file.Length);
+            file.Position = offset;
+            Assert.Equal(0x0A1A0A0D474E5089ul, icon.ReadUInt64());
+            file.Position += 8;
+            Assert.Equal(size, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(icon.ReadBytes(4)));
+            Assert.Equal(size, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(icon.ReadBytes(4)));
+            file.Position = nextEntry;
+        }
     }
 
     [Fact]

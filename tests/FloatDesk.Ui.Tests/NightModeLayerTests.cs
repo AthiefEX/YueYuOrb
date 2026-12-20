@@ -10,5 +10,9 @@ public sealed class NightModeLayerTests
     {
         Assert.False(NightModeController.KeepAboveMask(typeof(OrbWindow)));
         Assert.True(NightModeController.KeepAboveMask(typeof(BrightnessControlWindow)));
+        Assert.False(NightModeController.KeepAboveMask(typeof(SettingsWindow)));
+        Assert.False(NightModeController.KeepAboveMask(typeof(QuickPanelWindow)));
+        Assert.False(NightModeController.KeepAboveMask(typeof(AiBrowserWindow)));
+        Assert.False(NightModeController.KeepAboveMask(typeof(AssistantWindow)));
     }
 }

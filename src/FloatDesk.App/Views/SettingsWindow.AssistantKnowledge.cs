@@ -29,7 +29,7 @@ public partial class SettingsWindow
     private sealed record KnowledgeModelChoice(Guid Id, string Name);
     private sealed record KnowledgePolicy(string Id, string Name);
 
-    private void InitializeAssistantKnowledgeSettings(TabControl categories, Panel memory)
+    private void InitializeAssistantKnowledgeSettings(TabControl categories, Panel memory, Panel assetGroups)
     {
         memory.Children.Add(SectionTitle("候选记忆与本地提取"));
         AssistantToggle(memory, "自动从新用户消息提取候选（仅本地模型，仍需逐条审核）", "AssistantExtractCandidates");
@@ -48,7 +48,7 @@ public partial class SettingsWindow
         panel.Children.Add(ButtonRow(Button("新增项目", (_, _) => _ = LibraryActionAsync(async () =>
         { if (_assistantStore is not IAssistantKnowledgeStore store) return; var name = AssistantTextDialog.Show(this, "项目名称", ""); if (string.IsNullOrWhiteSpace(name)) return; var project = await store.CreateProjectAsync(name.Trim(), CancellationToken.None); _assistantKnowledgeProjectId = project.Id; await RefreshAssistantKnowledgeAsync(); })),
             Button("删除项目", (_, _) => _ = LibraryActionAsync(async () =>
-            { if (_assistantStore is not IAssistantKnowledgeStore store || _assistantKnowledgeProjectId is not { } id) return; if (!AssistantTextDialog.Confirm(this, "删除项目与派生资料", "删除此项目的知识文档、分块、记忆、候选和索引；保留原始文件与聊天记录。之后旧会话不再获得这些资料。")) return; await store.DeleteProjectAsync(id, CancellationToken.None); _assistantKnowledgeProjectId = null; await RefreshAssistantKnowledgeAsync(); }))));
+            { if (_assistantStore is not IAssistantKnowledgeStore store || _assistantKnowledgeProjectId is not { } id) return; if (!AssistantTextDialog.Confirm(this, "删除项目与派生资料", "删除此项目的知识文档、分块、记忆、候选和索引；保留原始文件与聊天记录。之后旧会话不再获得这些资料。")) return; await store.DeleteProjectAsync(id, CancellationToken.None); _assistantKnowledgeProjectId = null; await RefreshAssistantKnowledgeAsync(); }), "DangerActionButtonStyle")));
         _assistantDocumentPolicy = new ComboBox { ItemsSource = new[] { new KnowledgePolicy("deny", "仅本地，禁止云端"), new KnowledgePolicy("ask", "云端发送前逐次确认"), new KnowledgePolicy("allow", "允许发送相关片段") }, DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedIndex = 0, Margin = new Thickness(0, 6, 0, 8) }; _assistantDocumentPolicy.SetResourceReference(StyleProperty, "SettingsComboBoxStyle"); panel.Children.Add(_assistantDocumentPolicy);
         panel.Children.Add(ButtonRow(Button("导入文档", (_, _) => _ = LibraryActionAsync(ImportAssistantDocumentAsync)), Button("刷新", (_, _) => RefreshAssistantKnowledge())));
         _assistantKnowledgeStatus = Description("全文检索无需模型。TXT/Markdown/代码、DOCX与PDF文字文档最大20MiB；扫描PDF需先OCR。"); panel.Children.Add(_assistantKnowledgeStatus);
@@ -65,8 +65,8 @@ public partial class SettingsWindow
         panel.Children.Add(Description("候选记忆提取连接")); _assistantExtractionModels = KnowledgeCombo(); panel.Children.Add(_assistantExtractionModels);
         _assistantExtractionModels.SelectionChanged += (_, _) => { if (!_refreshingKnowledge) _viewModel.AssistantExtractionProfileId = (_assistantExtractionModels.SelectedItem as KnowledgeModelChoice)?.Id; };
         panel.Children.Add(ButtonRow(Button("重建语义索引", (_, _) => _ = LibraryActionAsync(RebuildAssistantVectorsAsync)), Button("停止当前处理", (_, _) => CancelAssistantLibraryWork())));
-        AddCategory(categories, "知识库", panel);
-        categories.SelectionChanged += (_, e) => { if (ReferenceEquals(e.Source, categories) && (categories.SelectedItem as TabItem)?.Header?.ToString() is "知识库" or "记忆与隐私") RefreshAssistantKnowledge(); };
+        assetGroups.Children.Add(SettingsGroup(panel));
+        categories.SelectionChanged += (_, e) => { if (ReferenceEquals(e.Source, categories) && (categories.SelectedItem as TabItem)?.Header?.ToString() is "角色、Skill 与知识库" or "记忆与权限") RefreshAssistantKnowledge(); };
         Loaded += (_, _) => RefreshAssistantKnowledge(); Closing += (_, _) => CancelAssistantLibraryWork();
     }
 
@@ -105,7 +105,7 @@ public partial class SettingsWindow
             var row = new StackPanel { Margin = new Thickness(0, 5, 0, 12) }; var toggle = new CheckBox { Content = document.Name + $" · 修订{document.Revision} · {document.CloudPolicy}", IsChecked = document.Enabled }; toggle.SetResourceReference(StyleProperty, "ToggleSwitchStyle");
             toggle.Click += (_, _) => _ = LibraryActionAsync(async () => { await store.SetDocumentEnabledAsync(document.Id, toggle.IsChecked == true, CancellationToken.None); }); row.Children.Add(toggle);
             row.Children.Add(ButtonRow(Button("查看来源", (_, _) => _ = LibraryActionAsync(async () => { var chunks = await store.ReadDocumentPassagesAsync(document.Id, CancellationToken.None); AssistantTextDialog.Show(this, document.Name, string.Join("\n\n", chunks.Take(12).Select(chunk => chunk.Locator + "\n" + chunk.Content)), editable: false); })),
-                Button("删除", (_, _) => _ = LibraryActionAsync(async () => { if (!AssistantTextDialog.Confirm(this, "删除知识文档", "删除保存的正文、分块和索引，保留磁盘原始文件。")) return; await store.DeleteDocumentAsync(document.Id, CancellationToken.None); await RefreshAssistantKnowledgeAsync(); })))); _assistantKnowledgeDocuments.Children.Add(row);
+                Button("删除", (_, _) => _ = LibraryActionAsync(async () => { if (!AssistantTextDialog.Confirm(this, "删除知识文档", "删除保存的正文、分块和索引，保留磁盘原始文件。")) return; await store.DeleteDocumentAsync(document.Id, CancellationToken.None); await RefreshAssistantKnowledgeAsync(); }), "DangerActionButtonStyle"))); _assistantKnowledgeDocuments.Children.Add(row);
         }
         if (documents.Count == 0) _assistantKnowledgeDocuments.Children.Add(Description("当前项目尚无文档。"));
         _assistantCandidateRows!.Children.Clear();
@@ -199,7 +199,7 @@ public partial class SettingsWindow
             Button("查看来源", (_, _) => _ = LibraryActionAsync(async () =>
             { if (_assistantStore is not IAssistantKnowledgeStore knowledge || memory.SourceMessageId is not { } id) { AssistantTextDialog.Show(this, "来源", "此记忆由用户手动添加。", editable: false); return; } var source = await knowledge.ReadSourceMessageAsync(id, CancellationToken.None); AssistantTextDialog.Show(this, "记忆来源", source is null ? "来源已删除。" : $"消息{source.Id}\n会话{source.SessionId}\n{source.CreatedAt:g}\n\n{source.Content}", editable: false); })),
             Button("修订历史", (_, _) => _ = LibraryActionAsync(async () => { if (_assistantStore is not IAssistantKnowledgeStore knowledge) return; var revisions = await knowledge.ReadMemoryRevisionsAsync(memory.Id, CancellationToken.None); AssistantTextDialog.Show(this, "记忆修订", string.Join("\n\n", revisions.Select(item => $"修订{item.Revision} · {item.UpdatedAt:g}\n{item.Content}")), editable: false); })),
-            Button("删除", (_, _) => _ = LibraryActionAsync(async () => { if (!AssistantTextDialog.Confirm(this, "删除记忆与索引", "删除记忆、修订、索引与派生候选，抑制从旧来源再次提取。")) return; await _assistantStore!.DeleteMemoryAsync(memory.Id, CancellationToken.None); await RefreshAssistantLibraryAsync(); await RefreshAssistantKnowledgeAsync(); }))));
+            Button("删除", (_, _) => _ = LibraryActionAsync(async () => { if (!AssistantTextDialog.Confirm(this, "删除记忆与索引", "删除记忆、修订、索引与派生候选，抑制从旧来源再次提取。")) return; await _assistantStore!.DeleteMemoryAsync(memory.Id, CancellationToken.None); await RefreshAssistantLibraryAsync(); await RefreshAssistantKnowledgeAsync(); }), "DangerActionButtonStyle")));
         return row;
     }
 }

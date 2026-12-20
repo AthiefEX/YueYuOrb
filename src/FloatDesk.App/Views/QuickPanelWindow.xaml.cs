@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -21,33 +22,52 @@ public partial class QuickPanelWindow : Window
     private const double GlowInset = GlowSurfaceSize / 2;
     private const double WindowSurfaceWidth = PanelWidth + GlowSurfaceSize;
     private const double WindowSurfaceHeight = PanelHeight + GlowSurfaceSize;
-    private const double WheelViewportWidth = 380;
-    private const double WheelViewportHeight = 420;
-    private const double WheelButtonWidth = 196;
-    private const double WheelButtonHeight = 48;
-    private const double WheelRowStep = 55;
-    private const double MaximumWheelArcOffset = 84;
+    private const double WheelViewportWidth = WheelMetrics.ViewportWidth;
+    private const double WheelButtonWidth = WheelMetrics.RowWidth;
+    private const double WheelButtonHeight = WheelMetrics.RowHeight;
+    private const double WheelRowStep = WheelMetrics.RowStep;
+    private const double UnifiedShellBorderWidth = 0.75;
+    /// <summary>Top of the launcher dock: the drawer must never grow into it.</summary>
+    private const double WheelDrawerBottomLimit = 488;
     private const int WmNcHitTest = 0x0084;
     private const int HtTransparent = -1;
-    private static readonly DependencyProperty SmoothWheelScrollOffsetProperty =
-        DependencyProperty.Register(
-            "SmoothWheelScrollOffset",
-            typeof(double),
-            typeof(QuickPanelWindow),
-            new PropertyMetadata(
-                0d,
-                OnSmoothWheelScrollOffsetChanged));
     private Point _wheelAnchor;
     private bool _wheelOpensLeft;
     private bool _wheelLayoutReady;
     private bool _updatingWheelLayout;
     private bool _panelOpen;
+    /// <summary>
+    /// Hide the panel when it loses activation. Off only for window-level tests: on a desktop where the
+    /// app itself is running, any other window that activates would close the panel under test and the
+    /// assertion would be about activation, not about what the test set out to check.
+    /// </summary>
+    private bool _autoHideOnDeactivate = true;
     private bool _hideTransitionPending;
-    private RotateTransform? _wheelFanRotation;
-    private TranslateTransform? _wheelFanTranslation;
+    private readonly ScaleTransform _wheelFanScale = new(1, 1);
+    private readonly ScaleTransform _wheelArcScale = new(1, 1);
+    private readonly TranslateTransform _launcherDockShift = new(0, 9);
+    private BitmapCache? _wheelRowCache;
+    private static readonly DependencyProperty RowMotionProperty =
+        DependencyProperty.RegisterAttached(
+            "RowMotion",
+            typeof(WheelRowMotion),
+            typeof(QuickPanelWindow),
+            new PropertyMetadata(null));
+    private int _wheelExpandDurationMs = 400;
+    private WheelSettings _wheelStyle = new();
+    private bool _wheelDark;
+    private UiVisualStyle _uiStyle;
+    private bool IsEndfield => _uiStyle == UiVisualStyle.Endfield && !SystemParameters.HighContrast;
+    private readonly Brush _cloudMoonArcThumb;
+    private double _wheelViewportHeight = WheelMetrics.ViewportHeight(new WheelSettings().VisibleRows);
+    private double _wheelOrbGap = WheelMetrics.DefaultOrbGap;
+    private double _wheelOrbHalfWidth = 28;
+    private double _wheelArcThumbTravel;
+    private bool _wheelOverflows;
+    private bool _wheelUnfoldRunning;
     private EventHandler? _entranceFrameHandler;
     private double _smoothWheelTargetOffset;
-    private int _smoothWheelAnimationVersion;
+    private readonly Stopwatch _smoothWheelFrameClock = new();
     private bool _smoothWheelAnimationActive;
     private bool _taskMenuOpen;
     private DesktopSessionTask[] _desktopSessionTasks = [];
@@ -66,8 +86,16 @@ public partial class QuickPanelWindow : Window
     public event Action? ExtractRegionTextRequested;
     public event Action? DesktopSessionsRequested;
     public event Action<Guid>? DesktopTaskRequested;
+    public event Action<bool>? PanelOpenChanged;
 
     public bool IsPanelOpen => _panelOpen;
+
+    private static readonly Brush SatinGreenBrush = CreateSatinBrush("#56C7B4", "#2C9689");
+    private static readonly Brush SatinBlueBrush = CreateSatinBrush("#66A8F0", "#3A72D6");
+    private static readonly Brush SatinCyanIndigoBrush = CreateSatinBrush("#67D8EA", "#3A86F2", "#4E5FE0");
+    private static readonly Brush SatinVioletBrush = CreateSatinBrush("#A388EB", "#6F59C9");
+    private static readonly Brush SatinCoralBrush = CreateSatinBrush("#F08D91", "#D45C66");
+    private static readonly Brush SatinSlateBrush = CreateSatinBrush("#8C9BB0", "#5C6B80");
 
     public QuickPanelWindow()
         : this(null)
@@ -78,17 +106,41 @@ public partial class QuickPanelWindow : Window
     {
         _launcherIconProvider = launcherIcons;
         InitializeComponent();
+        _cloudMoonArcThumb = WheelArcThumb.Stroke;
+        WheelFanLayer.RenderTransform = new TransformGroup { Children = { _wheelFanScale } };
+        WheelArcIndicator.RenderTransform = _wheelArcScale;
+        LauncherDock.RenderTransform = _launcherDockShift;
         SourceInitialized += OnSourceInitialized;
-        Closed += (_, _) => { CancelQueuedEntranceAnimation(); CompleteFoldMotion(); };
+        Closed += (_, _) =>
+        {
+            _hideTransitionPending = false;
+            CancelQueuedEntranceAnimation();
+            StopSmoothWheelScroll();
+            ClearMotionAnimations();
+        };
     }
 
     public void Apply(AppSettings settings, bool manualLockEnabled, string inputStatus)
     {
-        CompleteFoldMotion();
+        ClearWheelUnfold();
         _wheelExpandDurationMs = Math.Clamp(settings.General.WheelExpandDurationMs, 200, 800);
-        AnchorGlowSurface.Visibility = settings.Orb.DisplayMode == OrbDisplayMode.Crystal
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        _wheelStyle = settings.Wheel;
+        _uiStyle = settings.General.UiStyle;
+        _wheelDark = ThemeService.IsDarkActive(settings.General.Theme);
+        LauncherDock.CornerRadius = new CornerRadius(IsEndfield ? 8 : 26);
+        LauncherDock.BorderThickness = new Thickness(IsEndfield ? 1 : 0);
+        LauncherDockSeparator.Visibility = IsEndfield ? Visibility.Visible : Visibility.Collapsed;
+        LauncherDock.SetResourceReference(Border.BackgroundProperty, IsEndfield ? "EndfieldDockBrush" : "MenuDockGlassBrush");
+        if (IsEndfield)
+            LauncherDock.SetResourceReference(Border.BorderBrushProperty, "EndfieldDockBorderBrush");
+        else
+            LauncherDock.BorderBrush = Brushes.Transparent;
+        WheelArcTrack.StrokeThickness = IsEndfield ? 2.4 : 2.2;
+        WheelArcThumb.StrokeThickness = IsEndfield ? 2.4 : 2.8;
+        WheelArcThumb.Stroke = IsEndfield
+            ? ThemeBrush("EndfieldArcThumbBrush", _wheelDark ? Color.FromRgb(0xF7, 0xE3, 0x18) : Color.FromRgb(0xD4, 0xBE, 0x00))
+            : _cloudMoonArcThumb;
+        ApplyWheelFrame();
         UpdateInputStatus(manualLockEnabled, inputStatus);
 
         var enabledWheelActions = settings.WheelActions.ToHashSet();
@@ -112,7 +164,10 @@ public partial class QuickPanelWindow : Window
 
         var launchers = settings.Launchers.OrderBy(item => item.Order).ToArray();
         var wheelLaunchers = launchers.Where(item => item.ShowInWheel).ToArray();
-        var dockLaunchers = launchers.Where(item => !item.ShowInWheel).ToArray();
+        var dockOnlyLaunchers = launchers.Where(item => !item.ShowInWheel).ToArray();
+        // When the dock toggle is enabled and all configured launchers live in the wheel, mirror them
+        // into the bottom dock instead of silently keeping the dock collapsed.
+        var dockLaunchers = dockOnlyLaunchers.Length > 0 ? dockOnlyLaunchers : launchers;
 
         foreach (var button in WheelCanvas.Children
                      .OfType<Button>()
@@ -141,6 +196,8 @@ public partial class QuickPanelWindow : Window
         ApplyAudioWheel(settings);
         ApplyBrightnessWheel(settings);
         ApplyNetworkWheel(settings);
+        // Rows exist now, so the capsules can take their size and colours.
+        ApplyWheelLabels();
         WheelScroller.Visibility = GetVisibleWheelButtons().Length > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -151,6 +208,13 @@ public partial class QuickPanelWindow : Window
             settings.ShowLauncherDock && dockLaunchers.Length > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
+        if (_panelOpen && !_hideTransitionPending && LauncherDock.Visibility == Visibility.Visible)
+        {
+            LauncherDock.BeginAnimation(OpacityProperty, null);
+            LauncherDock.Opacity = 1;
+            _launcherDockShift.BeginAnimation(TranslateTransform.YProperty, null);
+            _launcherDockShift.Y = 0;
+        }
         LauncherCountText.Text = $"{dockLaunchers.Length} 个项目";
         foreach (var item in dockLaunchers)
         {
@@ -170,7 +234,7 @@ public partial class QuickPanelWindow : Window
             var addButton = new Button
             {
                 Content = CreateAddContent(),
-                Style = (Style)FindResource("DockLauncherButtonStyle"),
+                Style = (Style)FindResource(IsEndfield ? "EndfieldDockAddButtonStyle" : "DockLauncherButtonStyle"),
                 ToolTip = "打开设置并添加快捷应用"
             };
             AutomationProperties.SetName(addButton, "添加应用");
@@ -181,12 +245,191 @@ public partial class QuickPanelWindow : Window
         if (_wheelLayoutReady)
             ArrangeMenu(_wheelAnchor, _wheelOpensLeft);
     }
+
+    /// <summary>
+    /// Applies the parts of the wheel settings that change geometry. The drawer keeps a fixed size
+    /// per settings apply; scrolling inside it is then pure rendering.
+    /// </summary>
+    private void ApplyWheelFrame()
+    {
+        _wheelViewportHeight = WheelMetrics.ViewportHeight(_wheelStyle.VisibleRows);
+        // Never closer than the sphere allows, even at the slider's minimum.
+        _wheelOrbGap = WheelMetrics.DrawerNearEdge(_wheelStyle, _wheelOrbHalfWidth);
+        WheelScroller.Width = WheelMetrics.ViewportWidth;
+        WheelScroller.Height = _wheelViewportHeight;
+        WheelCanvas.Width = WheelMetrics.ViewportWidth;
+        // One rounded rectangle, built once per settings apply. It used to be re-intersected with a
+        // hand-built fan outline on every arrange.
+        WheelScroller.Clip = new RectangleGeometry(
+            new Rect(0, 0, WheelMetrics.ViewportWidth, _wheelViewportHeight),
+            18,
+            18);
+    }
+
+    /// <summary>
+    /// Pushes size, colours and visibility into every capsule. Runs on each settings apply, which is
+    /// rare enough that a full pass over the rows is cheaper than tracking what changed.
+    /// </summary>
+    private void ApplyWheelLabels()
+    {
+        var appearance = WheelPillAppearance.From(_wheelStyle, _wheelDark);
+        var endfield = IsEndfield;
+        var rowStyle = endfield ? WheelRowStyle.UnifiedPill : _wheelStyle.RowStyle;
+        var iconStyle = _wheelStyle.IconStyle;
+        var nestedInPill = rowStyle == WheelRowStyle.UnifiedPill && appearance.Visible;
+        var alphaRatio = appearance.AlphaRatio;
+        var shellHeight = endfield ? Math.Min(WheelButtonHeight - 1, appearance.UnifiedShellHeight + 2) : appearance.UnifiedShellHeight;
+        var endfieldShell = endfield ? EndfieldWheelShell.From(_wheelStyle, appearance, _wheelDark) : default;
+        var label = endfield ? appearance with { Text = endfieldShell.Ink } : appearance;
+        var shellFill = nestedInPill
+            ? endfield ? endfieldShell.Fill : CreateFrozenBrush(appearance.Fill)
+            : Brushes.Transparent;
+        var shellHoverFill = nestedInPill
+            ? endfield ? endfieldShell.HoverFill : CreateFrozenBrush(appearance.HoverFill)
+            : Brushes.Transparent;
+        var borderAlpha = (byte)Math.Round((_wheelDark ? 0x2A : 0xDC) * alphaRatio);
+        var shellBorder = nestedInPill && borderAlpha > 0
+            ? endfield ? endfieldShell.Border : CreateFrozenBrush(Color.FromArgb(borderAlpha, 0xFF, 0xFF, 0xFF))
+            : Brushes.Transparent;
+        var shellThickness = new Thickness(nestedInPill ? endfield ? 1 : UnifiedShellBorderWidth : 0);
+        var shellRadius = new CornerRadius(endfield ? 8 : nestedInPill ? shellHeight / 2 : 22);
+        var shellEffect = !endfield && nestedInPill && alphaRatio > 0 ? CreateUnifiedShellShadow(alphaRatio) : null;
+        double? unifiedContentHeight = nestedInPill ? shellHeight - 2 * UnifiedShellBorderWidth : null;
+        var hoverScale = rowStyle == WheelRowStyle.ClassicGlass ? 1.015 : 1.038;
+        var hoverShift = endfield ? 7d : 5d;
+        var hoverShiftX = rowStyle == WheelRowStyle.ClassicGlass ? 0d : (_wheelOpensLeft ? -hoverShift : hoverShift);
+
+        var rowIndex = 0;
+        foreach (var button in GetVisibleWheelButtons())
+        {
+            rowIndex++;
+            GlassWindowFrame.SetIsEndfield(button, endfield && nestedInPill);
+            var rowCode = endfield ? rowIndex.ToString("D2", System.Globalization.CultureInfo.InvariantCulture) : null;
+            foreach (var pill in WheelPills(button))
+            {
+                pill.SetEndfieldRowCode(rowCode);
+                pill.Apply(label, rowStyle, _wheelDark, endfield);
+            }
+            foreach (var disc in WheelDiscs(button))
+                ApplyDiscVisualStyle(disc, iconStyle, appearance, unifiedContentHeight);
+
+            WheelRowChrome.SetShellBackground(button, shellFill);
+            WheelRowChrome.SetShellHoverBackground(button, shellHoverFill);
+            WheelRowChrome.SetShellBorderBrush(button, shellBorder);
+            WheelRowChrome.SetFrameBackground(button, endfield && nestedInPill ? endfieldShell.Frame : Brushes.Transparent);
+            WheelRowChrome.SetFrameHoverBorderBrush(button, endfield && nestedInPill ? endfieldShell.HoverBorder : Brushes.Transparent);
+            WheelRowChrome.SetShellBorderThickness(button, shellThickness);
+            WheelRowChrome.SetShellCornerRadius(button, shellRadius);
+            WheelRowChrome.SetShellHeight(button, nestedInPill ? shellHeight : double.NaN);
+            WheelRowChrome.SetShellEffect(button, shellEffect);
+            WheelRowChrome.SetHoverScale(button, hoverScale);
+            WheelRowChrome.SetHoverShiftX(button, hoverShiftX);
+            button.HorizontalContentAlignment = nestedInPill && !endfield
+                ? (_wheelOpensLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left)
+                : HorizontalAlignment.Stretch;
+            button.Padding = nestedInPill ? endfield ? new Thickness(1.5) : new Thickness(2, 0, 2, 0) : new Thickness(0);
+
+            if (button.IsMouseOver && RowMotionOf(button) is { } motion)
+                SetRowHovered(button, motion, true);
+
+            // With the capsule hidden the icon takes the whole row and centres itself, instead of
+            // leaving a 50px icon pinned to the left edge of a 196px row.
+            if (button.Content is Grid grid && grid.ColumnDefinitions.Count > 0)
+            {
+                grid.ColumnDefinitions[0].Width = _wheelStyle.ShowLabels
+                    ? new GridLength(endfield ? 46 : WheelMetrics.IconColumnWidth)
+                    : new GridLength(1, GridUnitType.Star);
+            }
+        }
+    }
+
+    private void ApplyDiscVisualStyle(
+        WheelIconDisc disc, WheelIconStyle iconStyle, WheelPillAppearance appearance, double? unifiedContentHeight)
+    {
+        var (satin, darkGlyph, lightGlyph) = ResolvePaletteFor(disc.BaseBrush);
+        var discFill = IsEndfield ? EndfieldWheelShell.ResolveTint(_wheelStyle, appearance, _wheelDark).Tint : appearance.Fill;
+        disc.ApplyStyle(iconStyle, _wheelDark, discFill, unifiedContentHeight, satin, _wheelDark ? darkGlyph : lightGlyph, IsEndfield);
+    }
+
+    private (Brush Satin, Color DarkGlyph, Color LightGlyph) ResolvePaletteFor(Brush? baseBrush)
+    {
+        if (ReferenceEquals(baseBrush, TryFindResource("MenuGreenBrush")))
+            return (SatinGreenBrush, Color.FromRgb(0x5E, 0xEA, 0xD4), Color.FromRgb(0x0F, 0x76, 0x6E));
+        if (ReferenceEquals(baseBrush, TryFindResource("MenuCyanIndigoBrush")))
+            return (SatinCyanIndigoBrush, Color.FromRgb(0x67, 0xE8, 0xF9), Color.FromRgb(0x02, 0x84, 0xC7));
+        if (ReferenceEquals(baseBrush, TryFindResource("MenuVioletBrush")))
+            return (SatinVioletBrush, Color.FromRgb(0xC4, 0xB5, 0xFD), Color.FromRgb(0x6D, 0x28, 0xD9));
+        if (ReferenceEquals(baseBrush, TryFindResource("MenuCoralBrush")))
+            return (SatinCoralBrush, Color.FromRgb(0xFD, 0xA4, 0xAF), Color.FromRgb(0xE1, 0x1D, 0x48));
+        if (ReferenceEquals(baseBrush, TryFindResource("MenuSlateBrush")))
+            return (SatinSlateBrush, Color.FromRgb(0xCB, 0xD5, 0xE1), Color.FromRgb(0x47, 0x55, 0x69));
+        return (SatinBlueBrush, Color.FromRgb(0x7C, 0xC4, 0xFA), Color.FromRgb(0x25, 0x63, 0xEB));
+    }
+
+    private static IEnumerable<WheelLabelPill> WheelPills(Button button) =>
+        button.Content is Panel panel
+            ? panel.Children.OfType<WheelLabelPill>()
+            : [];
+
+    private static IEnumerable<WheelIconDisc> WheelDiscs(Button button) =>
+        button.Content is Panel panel
+            ? panel.Children.OfType<WheelIconDisc>()
+            : [];
+
+    private static SolidColorBrush CreateFrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    private static LinearGradientBrush CreateSatinBrush(string startHex, string endHex, string? thirdHex = null)
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0.15, 0.1),
+            EndPoint = new Point(0.85, 0.9)
+        };
+        brush.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(startHex), 0));
+        if (thirdHex is not null)
+        {
+            brush.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(endHex), 0.56));
+            brush.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(thirdHex), 1));
+        }
+        else
+        {
+            brush.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(endHex), 1));
+        }
+        brush.Freeze();
+        return brush;
+    }
+
+    private static System.Windows.Media.Effects.DropShadowEffect CreateUnifiedShellShadow(double alphaRatio)
+    {
+        var shadow = new System.Windows.Media.Effects.DropShadowEffect
+        {
+            BlurRadius = 16,
+            ShadowDepth = 4,
+            Direction = 270,
+            Opacity = 0.22 * alphaRatio,
+            Color = Color.FromRgb(0x08, 0x16, 0x32)
+        };
+        shadow.Freeze();
+        return shadow;
+    }
+
     public void UpdateInputStatus(bool manualLockEnabled, string inputStatus)
     {
         InputLockTitle.Text = manualLockEnabled ? "停止锁定" : "锁定英文";
-        InputLockGlyph.Text = manualLockEnabled ? "\uE785" : "\uE72E";
-        InputLockGlyphHost.Background = (Brush)FindResource(
+        InputLockGlyphHost.Glyph = manualLockEnabled ? "\uE785" : "\uE72E";
+        InputLockGlyphHost.BaseBrush = (Brush)FindResource(
             manualLockEnabled ? "MenuGreenBrush" : "MenuBlueBrush");
+        var appearance = WheelPillAppearance.From(_wheelStyle, _wheelDark);
+        var nestedInPill = (IsEndfield || _wheelStyle.RowStyle == WheelRowStyle.UnifiedPill) && appearance.Visible;
+        double? unifiedContentHeight = nestedInPill
+            ? appearance.UnifiedShellHeight - 2 * UnifiedShellBorderWidth
+            : null;
+        ApplyDiscVisualStyle(InputLockGlyphHost, _wheelStyle.IconStyle, appearance, unifiedContentHeight);
     }
 
     public void SetRegionCaptureHotkey(string hotkey)
@@ -217,6 +460,10 @@ public partial class QuickPanelWindow : Window
                 Math.Max(1, (int)ActualHeight));
         var scaleX = pixels.Width / WindowSurfaceWidth;
         var scaleY = pixels.Height / WindowSurfaceHeight;
+        // The wheel is placed against the sphere's rim, so the panel needs the sphere's half width in
+        // DIP. It comes from the orb window the panel is opened next to, not from the panel itself.
+        if (scaleX > 0 && orbPixels.Width > 0)
+            _wheelOrbHalfWidth = (orbPixels.Width / 2.0) / scaleX;
         var insetX = (int)Math.Round(GlowInset * scaleX);
         var insetY = (int)Math.Round(GlowInset * scaleY);
         var contentSize = new PixelSize(
@@ -248,8 +495,10 @@ public partial class QuickPanelWindow : Window
         var anchor = new Point(
             windowAnchor.X - GlowInset,
             windowAnchor.Y - GlowInset);
+        // The sphere's size is only known now, so the drawer offset is recomputed before it is placed.
+        ApplyWheelFrame();
         ArrangeMenu(anchor, opensLeft: point.X < orbPixels.Left);
-        _panelOpen = true;
+        SetPanelOpenState(true);
         PlayEntranceAnimation();
         Activate();
         Focus();
@@ -277,7 +526,8 @@ public partial class QuickPanelWindow : Window
         CancelQueuedEntranceAnimation();
         if (!_panelOpen || _hideTransitionPending)
             return;
-        if (!SystemParameters.ClientAreaAnimation)
+        WheelMotionRow[] rows = SystemParameters.ClientAreaAnimation ? GetWheelMotionRows() : [];
+        if (rows.Length == 0)
         {
             CompleteDismissal();
             return;
@@ -285,74 +535,27 @@ public partial class QuickPanelWindow : Window
 
         _hideTransitionPending = true;
         IsHitTestVisible = false;
-        var ease = new CubicEase
-        {
-            EasingMode = EasingMode.EaseIn
-        };
-        var opacity = new DoubleAnimation
-        {
-            To = 0,
-            Duration = TimeSpan.FromMilliseconds(145),
-            EasingFunction = ease,
-            FillBehavior = FillBehavior.HoldEnd
-        };
-        var glowOpacity = new DoubleAnimation
-        {
-            To = 0,
-            Duration = TimeSpan.FromMilliseconds(145),
-            EasingFunction = ease,
-            FillBehavior = FillBehavior.HoldEnd
-        };
-        var scale = new DoubleAnimation
-        {
-            To = 0.975,
-            Duration = TimeSpan.FromMilliseconds(165),
-            EasingFunction = ease,
-            FillBehavior = FillBehavior.HoldEnd
-        };
-        var translate = new DoubleAnimation
-        {
-            To = _wheelOpensLeft ? 10 : -10,
-            Duration = TimeSpan.FromMilliseconds(165),
-            EasingFunction = ease,
-            FillBehavior = FillBehavior.HoldEnd
-        };
-        opacity.Completed += (_, _) =>
-        {
-            if (!_hideTransitionPending)
-                return;
-            CompleteDismissal();
-        };
-        MenuRoot.BeginAnimation(OpacityProperty, opacity);
-        AnchorGlowSurface.BeginAnimation(
-            OpacityProperty,
-            glowOpacity);
-        MenuScaleTransform.BeginAnimation(
-            ScaleTransform.ScaleXProperty,
-            scale);
-        MenuScaleTransform.BeginAnimation(
-            ScaleTransform.ScaleYProperty,
-            scale);
-        MenuTranslateTransform.BeginAnimation(
-            TranslateTransform.XProperty,
-            translate);
+        StopSmoothWheelScroll();
+        BeginWheelDismissal(rows);
     }
 
-    public void PrepareForScreenCapture()
-    {
-        CancelQueuedEntranceAnimation();
-        _hideTransitionPending = false;
-        _panelOpen = false;
-        IsHitTestVisible = false;
-        PrepareEntranceVisuals();
-    }
+    public void PrepareForScreenCapture() => CompleteDismissal();
 
     private void CompleteDismissal()
     {
         _hideTransitionPending = false;
-        _panelOpen = false;
         IsHitTestVisible = false;
         PrepareEntranceVisuals();
+        ResetSmoothWheelScroll();
+        SetPanelOpenState(false);
+    }
+
+    private void SetPanelOpenState(bool open)
+    {
+        if (_panelOpen == open)
+            return;
+        _panelOpen = open;
+        PanelOpenChanged?.Invoke(open);
     }
 
     private void CancelPendingHide()
@@ -377,32 +580,56 @@ public partial class QuickPanelWindow : Window
 
     private void ArrangeMenu(Point anchor, bool opensLeft)
     {
-        CompleteFoldMotion();
+        ClearWheelUnfold();
         _wheelAnchor = anchor;
         _wheelOpensLeft = opensLeft;
         _wheelLayoutReady = true;
 
         Canvas.SetLeft(LauncherDock, (PanelWidth - LauncherDock.Width) / 2);
         Canvas.SetTop(LauncherDock, 488);
+        // The gap is measured from the panel edge nearest the orb, so raising it pushes the whole
+        // fan away from the sphere without touching the arc the rows ride on.
         Canvas.SetLeft(
             WheelScroller,
             opensLeft
-                ? PanelWidth - 22 - WheelViewportWidth
-                : 22);
-        Canvas.SetTop(
-            WheelScroller,
-            Math.Clamp(
-                anchor.Y - (WheelViewportHeight / 2),
-                20,
-                68));
+                ? PanelWidth - _wheelOrbGap - WheelMetrics.ViewportWidth
+                : _wheelOrbGap);
+        var maximumTop = Math.Max(
+            20,
+            WheelDrawerBottomLimit - _wheelViewportHeight - 8);
+        var drawerTop = Math.Clamp(
+            anchor.Y - (_wheelViewportHeight / 2),
+            20,
+            maximumTop);
+        Canvas.SetTop(WheelScroller, drawerTop);
+        ArrangeWheelInputBand(drawerTop);
+        ApplyWheelLabels();
         UpdateWheelFanOrigin();
 
         LayoutWheelEntries(resetScroll: true);
+        UpdateArcScrollIndicator();
         ArrangeAnchor(anchor);
-        UpdateFanGeometry(
-            anchor,
-            opensLeft ? -1 : 1,
-            GetVisibleWheelButtons());
+    }
+
+    /// <summary>
+    /// The area that takes a wheel notch: the drawer's whole rectangle plus the glass between the drawer
+    /// and the sphere, so a pointer anywhere between the ball and the capsules scrolls instead of falling
+    /// through to the desktop. It is a sibling *under* the drawer, so the rows keep their own clicks and
+    /// the band only fills the glass around them. Its background is painted with one step of alpha
+    /// because the panel is a layered window: the OS ignores a window whose pixel alpha is zero, and a
+    /// fully transparent band would therefore claim nothing at all.
+    /// </summary>
+    private void ArrangeWheelInputBand(double drawerTop)
+    {
+        var (left, width) = WheelMetrics.InputBand(
+            _wheelAnchor.X,
+            _wheelOrbHalfWidth,
+            _wheelOpensLeft,
+            Canvas.GetLeft(WheelScroller));
+        Canvas.SetLeft(WheelInputBand, left);
+        Canvas.SetTop(WheelInputBand, drawerTop);
+        WheelInputBand.Width = width;
+        WheelInputBand.Height = _wheelViewportHeight;
     }
 
     private (Button Element, WheelActionKind Kind)[] GetFixedWheelActions() =>
@@ -450,20 +677,28 @@ public partial class QuickPanelWindow : Window
                 : Visibility.Collapsed;
             if (buttons.Length == 0)
             {
-                WheelCanvas.Height = WheelViewportHeight;
+                _wheelOverflows = false;
+                WheelCanvas.Height = _wheelViewportHeight;
                 return;
             }
 
             var contentHeight =
                 ((buttons.Length - 1) * WheelRowStep) +
                 WheelButtonHeight;
-            var canvasHeight = Math.Max(WheelViewportHeight, contentHeight + 32);
+            // Only a drawer that actually hides something fades its edges; a wheel that fits is
+            // drawn at full strength from the first row to the last.
+            _wheelOverflows = contentHeight > _wheelViewportHeight + 0.5;
+            var canvasHeight = Math.Max(_wheelViewportHeight, contentHeight + 32);
             var startY = (canvasHeight - contentHeight) / 2;
             WheelCanvas.Height = canvasHeight;
             for (var index = 0; index < buttons.Length; index++)
             {
+                // Only position work happens here; the arc and the drawer fade are transforms, so a
+                // scroll never has to come back through this method.
                 Canvas.SetTop(buttons[index], startY + (index * WheelRowStep));
-                PositionWheelButton(buttons[index]);
+                Canvas.SetLeft(buttons[index], WheelRowRail());
+                EnsureRowMotion(buttons[index]);
+                ApplyWheelRowVisual(buttons[index]);
             }
 
             if (resetScroll)
@@ -475,6 +710,10 @@ public partial class QuickPanelWindow : Window
         }
     }
 
+    /// <summary>
+    /// Scrolling updates row transforms, opacity and the indicator thumb without rebuilding the
+    /// arc geometry or moving the rows' layout slots.
+    /// </summary>
     private void UpdateWheelForScroll()
     {
         if (!_wheelLayoutReady || _updatingWheelLayout)
@@ -483,16 +722,9 @@ public partial class QuickPanelWindow : Window
         _updatingWheelLayout = true;
         try
         {
-            var buttons = GetVisibleWheelButtons();
-            foreach (var button in buttons)
-                PositionWheelButton(button);
-            if (WheelScroller.Visibility == Visibility.Visible)
-            {
-                UpdateActionBeamGeometry(
-                    _wheelAnchor,
-                    _wheelOpensLeft ? -1 : 1,
-                    buttons);
-            }
+            foreach (var button in GetVisibleWheelButtons())
+                ApplyWheelRowVisual(button);
+            UpdateArcScrollThumb();
         }
         finally
         {
@@ -500,21 +732,144 @@ public partial class QuickPanelWindow : Window
         }
     }
 
-    private void PositionWheelButton(Button button)
+    private void UpdateArcScrollIndicator()
     {
-        var viewportCenter =
-            WheelScroller.VerticalOffset + (WheelViewportHeight / 2);
+        var show = _wheelOverflows && (IsEndfield || _wheelStyle.RowStyle != WheelRowStyle.ClassicGlass);
+        WheelArcIndicator.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show)
+            return;
+
+        var drawerTop = Canvas.GetTop(WheelScroller);
+        var drawerLeft = Canvas.GetLeft(WheelScroller);
+        if (!double.IsFinite(drawerTop) || !double.IsFinite(drawerLeft))
+            return;
+
+        var arcOffset = WheelMetrics.ArcOffset(_wheelViewportHeight);
+        var endfield = IsEndfield;
+        var gap = endfield ? 16d : 22d;
+        var verticalInset = endfield ? 36 : 26;
+        var topY = drawerTop + verticalInset;
+        var bottomY = drawerTop + Math.Max(110, _wheelViewportHeight - verticalInset);
+        var midY = (topY + bottomY) / 2;
+        WheelArcIndicator.RenderTransformOrigin = new Point(0.5, midY / PanelHeight);
+
+        var rowMidEdge = _wheelOpensLeft
+            ? drawerLeft + WheelMetrics.RowRail + WheelMetrics.RowWidth
+            : drawerLeft + WheelMetrics.RowRail;
+        var midArcX = _wheelOpensLeft ? rowMidEdge + gap : rowMidEdge - gap;
+        var flare = arcOffset;
+        if (endfield)
+        {
+            var halfStroke = Math.Max(WheelArcTrack.StrokeThickness, WheelArcThumb.StrokeThickness) / 2;
+            var clearance = _wheelOrbHalfWidth + 16 + halfStroke;
+            var safeOrbWall = _wheelAnchor.X + (_wheelOpensLeft ? -clearance : clearance);
+            var roomTowardOrb = _wheelOpensLeft ? safeOrbWall - midArcX : midArcX - safeOrbWall;
+            if (roomTowardOrb < 0)
+            {
+                WheelArcIndicator.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            var maxFlare = Math.Max(0, roomTowardOrb);
+            flare = Math.Min(arcOffset * 0.52, maxFlare);
+        }
+
+        var endX = _wheelOpensLeft ? midArcX + flare : midArcX - flare;
+        // Keep the quadratic midpoint fixed as the endpoints move.
+        var controlX = (2 * midArcX) - endX;
+        var p0 = new Point(endX, topY);
+        var p1 = new Point(controlX, midY);
+        var p2 = new Point(endX, bottomY);
+
+        var figure = new PathFigure { StartPoint = p0, IsClosed = false };
+        figure.Segments.Add(new QuadraticBezierSegment(p1, p2, isStroked: true));
+        var geometry = new PathGeometry([figure]);
+        geometry.Freeze();
+        WheelArcTrack.Data = geometry;
+        WheelArcThumb.Data = geometry;
+        WheelArcTrack.Stroke = IsEndfield
+            ? ThemeBrush("EndfieldArcTrackBrush", _wheelDark ? Color.FromArgb(0x38, 0xE8, 0xEB, 0xF0) : Color.FromArgb(0x2E, 0x18, 0x1A, 0x1E))
+            : CreateFrozenBrush(_wheelDark ? Color.FromArgb(0x2E, 0xA0, 0xC8, 0xF5) : Color.FromArgb(0x38, 0x4A, 0x7A, 0xB8));
+
+        var pathLength = ApproximateQuadraticLength(p0, p1, p2);
+        var strokeWidth = WheelArcThumb.StrokeThickness;
+        var totalUnits = Math.Max(10, pathLength / strokeWidth);
+        var thumbUnits = Math.Clamp(totalUnits * 0.34, Math.Min(14, totalUnits * 0.65), totalUnits * 0.65);
+        _wheelArcThumbTravel = Math.Max(0, totalUnits - thumbUnits);
+        WheelArcThumb.StrokeDashArray = new DoubleCollection { thumbUnits, totalUnits * 2 };
+        UpdateArcScrollThumb();
+    }
+
+    private void UpdateArcScrollThumb()
+    {
+        if (WheelArcIndicator.Visibility != Visibility.Visible)
+            return;
+        var scrollable = Math.Max(1, WheelScroller.ScrollableHeight);
+        var ratio = Math.Clamp(WheelScroller.VerticalOffset / scrollable, 0, 1);
+        WheelArcThumb.StrokeDashOffset = -(ratio * _wheelArcThumbTravel);
+    }
+
+    private static double ApproximateQuadraticLength(Point p0, Point p1, Point p2)
+    {
+        const int steps = 16;
+        var length = 0d;
+        var prev = p0;
+        for (var i = 1; i <= steps; i++)
+        {
+            var t = (double)i / steps;
+            var inv = 1 - t;
+            var current = new Point(
+                (inv * inv * p0.X) + (2 * inv * t * p1.X) + (t * t * p2.X),
+                (inv * inv * p0.Y) + (2 * inv * t * p1.Y) + (t * t * p2.Y));
+            length += (current - prev).Length;
+            prev = current;
+        }
+        return length;
+    }
+
+    private double WheelRowRail() => WheelMetrics.RowRail;
+
+    /// <summary>
+    /// How visible a row is at its current distance from the middle of the drawer. Rows near the
+    /// edges fade out, which is what hides the drawer's top and bottom cut. It replaces a
+    /// viewport-wide opacity mask: masking the whole scrolling subtree forced an intermediate
+    /// surface that had to be rebuilt on every offset change, and the drawer is made of separated
+    /// pills, so per-row alpha reads the same and costs nothing.
+    /// </summary>
+    private double WheelRowReveal(double distance) =>
+        Math.Clamp((1 - distance) / 0.28, 0, 1);
+
+    private double WheelRowRevealFor(Button button)
+    {
+        if (!_wheelOverflows)
+            return 1;
+        var viewportCenter = WheelScroller.VerticalOffset + (_wheelViewportHeight / 2);
+        var buttonCenter = Canvas.GetTop(button) + (WheelButtonHeight / 2);
+        var distance = Math.Clamp(
+            Math.Abs(buttonCenter - viewportCenter) / (_wheelViewportHeight / 2),
+            0,
+            1);
+        return WheelRowReveal(distance);
+    }
+
+    private void ApplyWheelRowVisual(Button button)
+    {
+        var viewportCenter = WheelScroller.VerticalOffset + (_wheelViewportHeight / 2);
         var buttonCenter = Canvas.GetTop(button) + (WheelButtonHeight / 2);
         var distance = Math.Clamp(
             Math.Abs(buttonCenter - viewportCenter) /
-            (WheelViewportHeight / 2),
+            (_wheelViewportHeight / 2),
             0,
             1);
         var easedDistance = distance * distance * (3 - (2 * distance));
-        var arcOffset = MaximumWheelArcOffset * easedDistance;
-        var farX = _wheelOpensLeft ? 42 : 142;
-        var direction = _wheelOpensLeft ? -1 : 1;
-        Canvas.SetLeft(button, farX - (direction * arcOffset));
+        var arcOffset = WheelMetrics.ArcOffset(_wheelViewportHeight) * easedDistance;
+        var motion = EnsureRowMotion(button);
+        motion.Arc.X = (_wheelOpensLeft ? 1 : -1) * arcOffset;
+        var depthScale = _wheelOverflows ? 1 - (0.085 * Math.Pow(distance, 1.55)) : 1;
+        motion.DepthScale.ScaleX = motion.DepthScale.ScaleY = depthScale;
+        EnsureRowShellTransform(button, motion);
+        if (!_wheelUnfoldRunning && !_hideTransitionPending)
+            button.Opacity = _wheelOverflows ? WheelRowReveal(distance) : 1;
     }
 
     private void ArrangeAnchor(Point anchor)
@@ -527,133 +882,29 @@ public partial class QuickPanelWindow : Window
             GlowInset + anchor.Y - (GlowSurfaceSize / 2));
     }
 
+    /// <summary>
+    /// The wheel scales around the sphere itself, so a row's opening motion always points away from
+    /// the orb no matter where the fan was placed on screen.
+    /// </summary>
     private void UpdateWheelFanOrigin()
     {
-        var wheelLeft = Canvas.GetLeft(WheelScroller);
-        var wheelTop = Canvas.GetTop(WheelScroller);
-        if (!double.IsFinite(wheelLeft) || !double.IsFinite(wheelTop))
+        if (!double.IsFinite(_wheelAnchor.X) || !double.IsFinite(_wheelAnchor.Y))
             return;
 
-        var pivotX = wheelLeft + (WheelViewportWidth / 2);
-        var pivotY = wheelTop + WheelViewportHeight;
         WheelFanLayer.RenderTransformOrigin = new Point(
-            pivotX / PanelWidth,
-            pivotY / PanelHeight);
+            Math.Clamp(_wheelAnchor.X / PanelWidth, 0, 1),
+            Math.Clamp(_wheelAnchor.Y / PanelHeight, 0, 1));
     }
 
-    private void UpdateFanGeometry(
-        Point anchor,
-        double direction,
-        Button[] actions)
-    {
-        const double edge = 10;
-        const double contentGap = 12;
-        if (actions.Length == 0 ||
-            WheelScroller.Visibility != Visibility.Visible)
-        {
-            FanWash.Data = Geometry.Empty;
-            ActionBeamsLayer.Children.Clear();
-            WheelScroller.Clip = null;
-            return;
-        }
-
-        var wheelLeft = Canvas.GetLeft(WheelScroller);
-        var wheelTop = Canvas.GetTop(WheelScroller);
-        var top = wheelTop;
-        var bottom = wheelTop + WheelViewportHeight;
-        var actionCurveEdge = direction > 0
-            ? wheelLeft
-            : wheelLeft + WheelViewportWidth;
-        var farX = direction > 0
-            ? wheelLeft + WheelViewportWidth
-            : wheelLeft;
-
-        top = Math.Clamp(top - contentGap, 8, PanelHeight - 80);
-        bottom = Math.Clamp(
-            bottom + contentGap,
-            top + 80,
-            PanelHeight - 8);
-        farX = direction > 0
-            ? Math.Clamp(farX + (contentGap * 1.35), edge, PanelWidth - edge)
-            : Math.Clamp(farX - (contentGap * 1.35), edge, PanelWidth - edge);
-        var distance = Math.Abs(farX - anchor.X);
-        var shoulderX = actionCurveEdge + (direction * 16);
-        var corner = Math.Min(38, Math.Max(22, distance * 0.11));
-        var outerTop = top + Math.Min(32, Math.Max(16, distance * 0.05));
-        var nearBottom = bottom - 10;
-
-        var wash = new StreamGeometry();
-        using (var context = wash.Open())
-        {
-            context.BeginFigure(anchor, isFilled: true, isClosed: true);
-            context.BezierTo(
-                new Point(anchor.X + (direction * 24), anchor.Y - 104),
-                new Point(anchor.X + (direction * 48), top),
-                new Point(shoulderX, top),
-                isStroked: false,
-                isSmoothJoin: true);
-            context.LineTo(
-                new Point(farX - (direction * corner), outerTop),
-                isStroked: false,
-                isSmoothJoin: true);
-            context.BezierTo(
-                new Point(farX - (direction * 10), outerTop),
-                new Point(farX, outerTop + 10),
-                new Point(farX, outerTop + corner),
-                isStroked: false,
-                isSmoothJoin: true);
-            context.LineTo(
-                new Point(farX, bottom - corner),
-                isStroked: false,
-                isSmoothJoin: true);
-            context.BezierTo(
-                new Point(farX, bottom - 10),
-                new Point(farX - (direction * 10), bottom),
-                new Point(farX - (direction * corner), bottom),
-                isStroked: false,
-                isSmoothJoin: true);
-            context.LineTo(
-                new Point(shoulderX, nearBottom),
-                isStroked: false,
-                isSmoothJoin: true);
-            context.BezierTo(
-                new Point(anchor.X + (direction * 48), bottom),
-                new Point(anchor.X + (direction * 24), anchor.Y + 116),
-                anchor,
-                isStroked: false,
-                isSmoothJoin: true);
-        }
-        wash.Freeze();
-        FanWash.Data = wash;
-        UpdateActionBeamGeometry(anchor, direction, actions);
-        UpdateWheelDrawerClip(wash);
-    }
-
-    private void UpdateActionBeamGeometry(
-        Point anchor,
-        double direction,
-        Button[] actions)
-    {
-        ActionBeamsLayer.Children.Clear();
-        foreach (var action in actions.OrderByDescending(action => GetWheelButtonMenuBounds(action).Top))
-        {
-            var bounds = GetWheelButtonMenuBounds(action);
-            if (!IsInsideWheelViewport(bounds))
-                continue;
-            var targetX = direction > 0 ? bounds.Left : bounds.Right;
-            var targetY = bounds.Top + bounds.Height / 2;
-            var beam = CreateActionBeam(action);
-            beam.Points[0] = anchor;
-            beam.Points[1] = new Point(targetX, targetY - 18);
-            beam.Points[2] = new Point(targetX, targetY + 18);
-            ActionBeamsLayer.Children.Add(beam);
-        }
-    }
-
+    /// <summary>
+    /// Where a row currently sits in menu coordinates. The arc is a render transform, so the canvas
+    /// position alone would report the row's resting slot rather than where the eye sees it.
+    /// </summary>
     private Rect GetWheelButtonMenuBounds(FrameworkElement button) =>
         new(
             Canvas.GetLeft(WheelScroller) +
-            Canvas.GetLeft(button) -
+            Canvas.GetLeft(button) +
+            (button is Button source && RowMotionOf(source) is { } motion ? motion.Arc.X : 0) -
             WheelScroller.HorizontalOffset,
             Canvas.GetTop(WheelScroller) +
             Canvas.GetTop(button) -
@@ -664,35 +915,9 @@ public partial class QuickPanelWindow : Window
     private bool IsInsideWheelViewport(Rect bounds)
     {
         var viewportTop = Canvas.GetTop(WheelScroller);
-        var viewportBottom = viewportTop + WheelViewportHeight;
+        var viewportBottom = viewportTop + _wheelViewportHeight;
         return bounds.Bottom >= viewportTop + 8 &&
                bounds.Top <= viewportBottom - 8;
-    }
-
-    private void UpdateWheelDrawerClip(Geometry fan)
-    {
-        if (WheelScroller.Visibility != Visibility.Visible)
-        {
-            WheelScroller.Clip = null;
-            return;
-        }
-
-        var left = Canvas.GetLeft(WheelScroller);
-        var top = Canvas.GetTop(WheelScroller);
-        var viewport = new Rect(
-            left,
-            top,
-            WheelViewportWidth,
-            WheelViewportHeight);
-        var clipped = new CombinedGeometry(
-            GeometryCombineMode.Intersect,
-            fan,
-            new RectangleGeometry(viewport, 18, 18))
-        {
-            Transform = new TranslateTransform(-left, -top)
-        };
-        clipped.Freeze();
-        WheelScroller.Clip = clipped;
     }
 
     private void PlayEntranceAnimation()
@@ -727,7 +952,6 @@ public partial class QuickPanelWindow : Window
 
         CancelQueuedEntranceAnimation();
         StartEntranceWheelMotion();
-        StartAnchorGlowMotion();
     }
 
     private void CancelQueuedEntranceAnimation()
@@ -741,36 +965,29 @@ public partial class QuickPanelWindow : Window
     {
         MenuScaleTransform.ScaleX = MenuScaleTransform.ScaleY = 1;
         MenuTranslateTransform.X = 0;
-        WheelFanLayer.RenderTransform = Transform.Identity;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = new ExponentialEase { Exponent = 3.2, EasingMode = EasingMode.EaseOut };
         var fadeDuration = Math.Min(120, _wheelExpandDurationMs);
         MenuRoot.BeginAnimation(OpacityProperty, MotionAnimation(0, 1, fadeDuration, 0, ease));
-        WheelFanLayer.BeginAnimation(OpacityProperty, MotionAnimation(0, 1, fadeDuration, 0, ease));
+        // The menu fade already blends everything, so the fan comes in at full opacity instead of
+        // stacking a second full-panel alpha pass on top of it.
+        WheelFanLayer.BeginAnimation(OpacityProperty, null);
+        WheelFanLayer.Opacity = 1;
         if (LauncherDock.Visibility == Visibility.Visible)
         {
             LauncherDock.BeginAnimation(OpacityProperty, MotionAnimation(0, 1, fadeDuration, 0, ease));
-            ((TranslateTransform)LauncherDock.RenderTransform).BeginAnimation(
+            _launcherDockShift.BeginAnimation(
                 TranslateTransform.YProperty, MotionAnimation(9, 0, fadeDuration, 0, ease));
         }
-        BeginFoldMotion();
-    }
-
-    private void StartAnchorGlowMotion()
-    {
-        if (!IsVisible)
-            return;
-
-        AnchorGlowSurface.BeginAnimation(
-            OpacityProperty,
-            MotionAnimation(
-                0,
-                1,
-                220,
-                16,
-                new QuinticEase
-                {
-                    EasingMode = EasingMode.EaseOut
-                }));
+        if (WheelArcIndicator.Visibility == Visibility.Visible)
+        {
+            var arcEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+            WheelArcIndicator.Opacity = 0;
+            _wheelArcScale.ScaleY = WheelArcCollapsedScale;
+            WheelArcIndicator.BeginAnimation(OpacityProperty, MotionAnimation(0, 1, 220, 0, arcEase));
+            _wheelArcScale.BeginAnimation(ScaleTransform.ScaleYProperty,
+                MotionAnimation(WheelArcCollapsedScale, 1, 220, 0, arcEase));
+        }
+        BeginWheelUnfold();
     }
 
     private void PrepareEntranceVisuals()
@@ -782,33 +999,17 @@ public partial class QuickPanelWindow : Window
         MenuScaleTransform.ScaleX = 0.985;
         MenuScaleTransform.ScaleY = 0.985;
         MenuTranslateTransform.X = _wheelOpensLeft ? 4 : -4;
-        ActionBeamsLayer.Opacity = 1;
         AnchorGlowSurface.Opacity = 0;
-        AnchorHalo.Opacity = 1;
-        WheelScroller.Opacity = 0;
+        WheelScroller.Opacity = 1;
         WheelFanLayer.Opacity = 0;
         UpdateWheelFanOrigin();
-        _wheelFanRotation = new RotateTransform(_wheelOpensLeft ? -6 : 6);
-        _wheelFanTranslation = new TranslateTransform(0, 18);
-        WheelFanLayer.RenderTransform = new TransformGroup
-        {
-            Children = { _wheelFanRotation, _wheelFanTranslation }
-        };
         LauncherDock.Opacity = 0;
-        LauncherDock.RenderTransform = new TranslateTransform(0, 9);
+        _launcherDockShift.Y = 9;
 
         foreach (var button in GetVisibleWheelButtons())
         {
+            EnsureRowMotion(button);
             button.Opacity = 0;
-            button.RenderTransformOrigin = new Point(0.5, 0.5);
-            button.RenderTransform = new TransformGroup
-            {
-                Children =
-                {
-                    new ScaleTransform(0.9, 0.9),
-                    new TranslateTransform()
-                }
-            };
         }
     }
 
@@ -820,39 +1021,21 @@ public partial class QuickPanelWindow : Window
         MenuScaleTransform.ScaleX = 1;
         MenuScaleTransform.ScaleY = 1;
         MenuTranslateTransform.X = 0;
-        ActionBeamsLayer.Opacity = 1;
         AnchorGlowSurface.Opacity = 1;
-        AnchorHalo.Opacity = 1;
         WheelScroller.Opacity = 1;
         WheelFanLayer.Opacity = 1;
         UpdateWheelFanOrigin();
-        _wheelFanRotation = new RotateTransform();
-        _wheelFanTranslation = new TranslateTransform();
-        WheelFanLayer.RenderTransform = new TransformGroup
-        {
-            Children = { _wheelFanRotation, _wheelFanTranslation }
-        };
         LauncherDock.Opacity = 1;
-        LauncherDock.RenderTransform = new TranslateTransform();
+        _launcherDockShift.Y = 0;
 
         foreach (var button in GetVisibleWheelButtons())
-        {
-            button.Opacity = 1;
-            button.RenderTransformOrigin = new Point(0.5, 0.5);
-            button.RenderTransform = new TransformGroup
-            {
-                Children =
-                {
-                    new ScaleTransform(1, 1),
-                    new TranslateTransform()
-                }
-            };
-        }
+            ApplyWheelRowVisual(button);
     }
 
     private void ClearMotionAnimations()
     {
-        CompleteFoldMotion();
+        ClearWheelUnfold();
+        ClearWheelRowAnimations();
         MenuRoot.BeginAnimation(OpacityProperty, null);
         MenuScaleTransform.BeginAnimation(
             ScaleTransform.ScaleXProperty,
@@ -863,44 +1046,15 @@ public partial class QuickPanelWindow : Window
         MenuTranslateTransform.BeginAnimation(
             TranslateTransform.XProperty,
             null);
-        AnchorGlowSurface.BeginAnimation(OpacityProperty, null);
-        AnchorHalo.BeginAnimation(OpacityProperty, null);
         WheelFanLayer.BeginAnimation(OpacityProperty, null);
-        _wheelFanRotation?.BeginAnimation(
-            RotateTransform.AngleProperty,
-            null);
-        _wheelFanTranslation?.BeginAnimation(
-            TranslateTransform.YProperty,
-            null);
+        ResetWheelLayerScale();
         LauncherDock.BeginAnimation(OpacityProperty, null);
-
-        foreach (var button in GetVisibleWheelButtons())
-            button.BeginAnimation(OpacityProperty, null);
-    }
-
-    private (ScaleTransform Scale, RotateTransform Rotation,
-        TranslateTransform Translate) ConfigureWheelItemMotion(
-        Button button,
-        double fanBottomY)
-    {
-        var bounds = GetWheelButtonMenuBounds(button);
-        var centerY = bounds.Top + (bounds.Height / 2);
-        var distanceFromBottom = Math.Max(0, fanBottomY - centerY);
-        var distanceFactor = Math.Clamp(distanceFromBottom / 320, 0, 1);
-        var direction = _wheelOpensLeft ? -1 : 1;
-        var startX = _wheelOpensLeft ? 22 : -22;
-        var startY = 10 + (distanceFromBottom * 0.24);
-        var startAngle = direction * (4.5 + (4.5 * distanceFactor));
-        var scale = new ScaleTransform(0.82, 0.82);
-        var rotation = new RotateTransform(startAngle);
-        var translate = new TranslateTransform(startX, startY);
-        button.RenderTransformOrigin = new Point(0.5, 0.5);
-        button.RenderTransform = new TransformGroup
-        {
-            Children = { scale, rotation, translate }
-        };
-        button.Opacity = 0;
-        return (scale, rotation, translate);
+        _launcherDockShift.BeginAnimation(TranslateTransform.YProperty, null);
+        _launcherDockShift.Y = 0;
+        WheelArcIndicator.BeginAnimation(OpacityProperty, null);
+        WheelArcIndicator.Opacity = 1;
+        _wheelArcScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        _wheelArcScale.ScaleY = 1;
     }
 
     private static DoubleAnimation MotionAnimation(
@@ -932,15 +1086,13 @@ public partial class QuickPanelWindow : Window
         {
             Text = item.Name,
             Margin = new Thickness(7, 0, 0, 0),
-            Foreground = ThemeBrush(
-                "MenuStrongBrush",
-                Colors.Black),
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
             MaxWidth = 66
         };
+        if (!IsEndfield) text.Foreground = ThemeBrush("MenuStrongBrush", Colors.Black);
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
         return grid;
@@ -949,35 +1101,26 @@ public partial class QuickPanelWindow : Window
     private Grid CreateWheelLauncherContent(LauncherItem item)
     {
         var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(WheelMetrics.IconColumnWidth) });
         grid.ColumnDefinitions.Add(new ColumnDefinition
         {
             Width = new GridLength(1, GridUnitType.Star)
         });
-        grid.Children.Add(CreateLauncherIcon(item, 42));
-        var label = new Border
+        // App rows now share the built-in rows' sphere, so an icon added to the wheel never looks
+        // like a foreign square tile next to the glossy action discs.
+        grid.Children.Add(new WheelIconDisc
         {
-            Margin = new Thickness(6, 3, 0, 3),
-            Background = ThemeBrush(
-                "MenuLabelBrush",
-                Color.FromArgb(0xF5, 0xFF, 0xFF, 0xFF)),
-            BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(17),
-            Padding = new Thickness(14, 0, 8, 0),
-            Child = null
-        };
-        var text = new TextBlock
+            Diameter = 42,
+            BaseBrush = ThemeBrush(
+                "MenuSlateBrush",
+                Color.FromRgb(0x61, 0x6C, 0x80)),
+            IconContent = CreateLauncherIcon(item, 42)
+        });
+        var label = new WheelLabelPill
         {
             Text = item.Name,
-            Foreground = ThemeBrush(
-                "MenuStrongBrush",
-                Colors.Black),
-            FontSize = 14,
-            FontWeight = FontWeights.SemiBold,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center
+            Margin = new Thickness(6, 0, 0, 0)
         };
-        label.Child = text;
         Grid.SetColumn(label, 1);
         grid.Children.Add(label);
         return grid;
@@ -994,16 +1137,151 @@ public partial class QuickPanelWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
 
-    private TextBlock CreateAddContent() =>
-        new TextBlock
+    private TextBlock CreateAddContent()
+    {
+        var text = new TextBlock
         {
             Text = "+ 添加应用",
-            Foreground = ThemeBrush(
-                "AccentBrush",
-                Colors.DodgerBlue),
             FontSize = 12,
             FontWeight = FontWeights.SemiBold
         };
+        if (!IsEndfield) text.Foreground = ThemeBrush("AccentBrush", Colors.DodgerBlue);
+        return text;
+    }
+
+    /// <summary>
+    /// A row's three render transforms, kept as one object so the animation and the scroll can write
+    /// to their own slot without guessing at indices. Order matters: the fold tilt happens inside
+    /// the opening offset, and the arc that bends the fan happens last, in screen space.
+    /// </summary>
+    private sealed class WheelRowMotion
+    {
+        public RotateTransform Rotate { get; } = new();
+        public TranslateTransform Fold { get; } = new();
+        public TranslateTransform Arc { get; } = new();
+        public TransformGroup Group { get; }
+        public ScaleTransform DepthScale { get; } = new(1, 1);
+        public ScaleTransform HoverScale { get; } = new(1, 1);
+        public TranslateTransform HoverShift { get; } = new();
+        public TransformGroup HoverGroup { get; }
+
+        public WheelRowMotion()
+        {
+            Group = new TransformGroup { Children = { Rotate, Fold, Arc } };
+            HoverGroup = new TransformGroup { Children = { DepthScale, HoverScale, HoverShift } };
+        }
+    }
+
+    private static WheelRowMotion? RowMotionOf(Button button) =>
+        button.GetValue(RowMotionProperty) as WheelRowMotion;
+
+    private static WheelRowMotion EnsureRowMotion(Button button)
+    {
+        if (RowMotionOf(button) is { } existing)
+            return existing;
+        var motion = new WheelRowMotion();
+        button.RenderTransformOrigin = new Point(0.5, 0.5);
+        button.RenderTransform = motion.Group;
+        button.SetValue(RowMotionProperty, motion);
+        button.Loaded += OnWheelRowLoaded;
+        button.MouseEnter += OnWheelRowMouseEnter;
+        button.MouseLeave += OnWheelRowMouseLeave;
+        return motion;
+    }
+
+    private static void OnWheelRowLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button button && RowMotionOf(button) is { } motion)
+            EnsureRowShellTransform(button, motion);
+    }
+
+    private static void OnWheelRowMouseEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is Button button && RowMotionOf(button) is { } motion)
+            SetRowHovered(button, motion, true);
+    }
+
+    private static void OnWheelRowMouseLeave(object sender, MouseEventArgs e)
+    {
+        if (sender is Button button && RowMotionOf(button) is { } motion)
+            SetRowHovered(button, motion, false);
+    }
+
+    private static Border? EnsureRowShellTransform(Button button, WheelRowMotion motion)
+    {
+        if (button.Template?.FindName("RowShell", button) is not Border shell)
+            return null;
+        if (!ReferenceEquals(shell.RenderTransform, motion.HoverGroup))
+        {
+            shell.RenderTransformOrigin = new Point(0.5, 0.5);
+            shell.RenderTransform = motion.HoverGroup;
+        }
+        return shell;
+    }
+
+    private static void SetRowHovered(Button button, WheelRowMotion motion, bool hovered)
+    {
+        if (EnsureRowShellTransform(button, motion) is { } shell)
+        {
+            var surface = GlassWindowFrame.GetIsEndfield(button) &&
+                          button.Template.FindName("PorcelainCard", button) is Border card ? card : shell;
+            var target = hovered ? WheelRowChrome.GetShellHoverBackground(button) : WheelRowChrome.GetShellBackground(button);
+            if (target is LinearGradientBrush gradient && surface.Background is LinearGradientBrush current &&
+                SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
+            {
+                var blend = gradient.Clone();
+                var duration = new Duration(TimeSpan.FromMilliseconds(150));
+                blend.BeginAnimation(Brush.OpacityProperty, new DoubleAnimation(current.Opacity, gradient.Opacity, duration));
+                for (var index = 0; index < blend.GradientStops.Count; index++)
+                    blend.GradientStops[index].BeginAnimation(GradientStop.ColorProperty,
+                        new ColorAnimation(current.GradientStops[index].Color, gradient.GradientStops[index].Color, duration));
+                target = blend;
+            }
+            surface.SetCurrentValue(Border.BackgroundProperty, target);
+        }
+        foreach (var disc in WheelDiscs(button))
+            disc.SetHovered(hovered);
+        foreach (var pill in WheelPills(button))
+            pill.SetHovered(hovered);
+        AnimateRowHover(
+            motion,
+            hovered ? WheelRowChrome.GetHoverScale(button) : 1d,
+            hovered ? WheelRowChrome.GetHoverShiftX(button) : 0d);
+    }
+
+    private static void AnimateRowHover(WheelRowMotion motion, double scale, double shiftX)
+    {
+        if (!SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast)
+        {
+            motion.HoverScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            motion.HoverScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            motion.HoverShift.BeginAnimation(TranslateTransform.XProperty, null);
+            motion.HoverScale.ScaleX = scale;
+            motion.HoverScale.ScaleY = scale;
+            motion.HoverShift.X = shiftX;
+            return;
+        }
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var duration = TimeSpan.FromMilliseconds(150);
+        motion.HoverScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(scale, duration) { EasingFunction = ease });
+        motion.HoverScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(scale, duration) { EasingFunction = ease });
+        motion.HoverShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(shiftX, duration) { EasingFunction = ease });
+    }
+
+    /// <summary>
+    /// Drops the opening animation from a row without touching the arc, which is owned by the
+    /// scroll. Swapping the transform group for <see cref="Transform.Identity"/> here would invalidate
+    /// the row's render on the frame the animation ends, which read as a hitch.
+    /// </summary>
+    private static void ResetRowAnimation(WheelRowMotion motion)
+    {
+        motion.Rotate.BeginAnimation(RotateTransform.AngleProperty, null);
+        motion.Fold.BeginAnimation(TranslateTransform.XProperty, null);
+        motion.Fold.BeginAnimation(TranslateTransform.YProperty, null);
+        motion.Rotate.Angle = 0;
+        motion.Fold.X = 0;
+        motion.Fold.Y = 0;
+    }
 
     private Brush ThemeBrush(string key, Color fallback) =>
         TryFindResource(key) as Brush ?? new SolidColorBrush(fallback);
@@ -1017,23 +1295,30 @@ public partial class QuickPanelWindow : Window
         object sender,
         MouseWheelEventArgs e)
     {
-        CompleteFoldMotion();
+        ClearWheelUnfold();
         if (WheelScroller.ScrollableHeight <= 0)
             return;
         BeginSmoothWheelScroll(e.Delta);
         e.Handled = true;
     }
 
+    /// <summary>
+    /// Same notch, taken on the empty glass around the rows. Without this the strip between the
+    /// sphere and the icons belongs to the desktop, so the wheel only answers while the pointer
+    /// happens to be on a row and looks broken everywhere else in the band.
+    /// </summary>
+    private void OnWheelBandWheel(
+        object sender,
+        MouseWheelEventArgs e) =>
+        OnWheelMouseWheel(sender, e);
+
     private void OnWheelScrollChanged(
         object sender,
         ScrollChangedEventArgs e)
     {
-        // Layout/extent notifications also arrive after moving buttons into the
-        // entrance layer. Only an actual scroll should interrupt the fold.
+        // Only a real scroll should snap a row that is still travelling from the sphere.
         if (e.VerticalChange != 0 || e.HorizontalChange != 0)
-            CompleteFoldMotion();
-        if (_foldItems.Length > 0)
-            return;
+            ClearWheelUnfold();
         if (!_smoothWheelAnimationActive)
             _smoothWheelTargetOffset = WheelScroller.VerticalOffset;
         UpdateWheelForScroll();
@@ -1043,78 +1328,68 @@ public partial class QuickPanelWindow : Window
     {
         var maximum = WheelScroller.ScrollableHeight;
         if (maximum <= 0)
+        {
+            StopSmoothWheelScroll();
             return;
+        }
 
         var current = WheelScroller.VerticalOffset;
         var startingTarget = _smoothWheelAnimationActive
             ? _smoothWheelTargetOffset
             : current;
-        var target = Math.Clamp(
-            startingTarget - delta,
-            0,
-            maximum);
-        if (Math.Abs(target - current) < 0.01)
-            return;
+        _smoothWheelTargetOffset = Math.Clamp(startingTarget - delta, 0, maximum);
 
-        _smoothWheelTargetOffset = target;
-        var version = ++_smoothWheelAnimationVersion;
         if (!SystemParameters.ClientAreaAnimation)
         {
-            _smoothWheelAnimationActive = false;
-            BeginAnimation(SmoothWheelScrollOffsetProperty, null);
-            SetCurrentValue(SmoothWheelScrollOffsetProperty, target);
+            StopSmoothWheelScroll();
+            WheelScroller.ScrollToVerticalOffset(_smoothWheelTargetOffset);
+            WheelScroller.UpdateLayout();
             return;
         }
 
+        if (_smoothWheelAnimationActive || _smoothWheelTargetOffset == current)
+            return;
+
         _smoothWheelAnimationActive = true;
-        var duration = TimeSpan.FromMilliseconds(Math.Clamp(
-            110 + (int)Math.Round(Math.Abs(target - current) * 0.45),
-            135,
-            260));
-        var animation = new DoubleAnimation
+        _smoothWheelFrameClock.Restart();
+        CompositionTarget.Rendering += OnSmoothWheelRenderFrame;
+    }
+
+    private void OnSmoothWheelRenderFrame(object? sender, EventArgs e)
+    {
+        if (!_smoothWheelAnimationActive)
+            return;
+
+        var dtMs = Math.Clamp(_smoothWheelFrameClock.Elapsed.TotalMilliseconds, 1, 40);
+        _smoothWheelFrameClock.Restart();
+        var current = WheelScroller.VerticalOffset;
+        var target = Math.Clamp(_smoothWheelTargetOffset, 0, WheelScroller.ScrollableHeight);
+        _smoothWheelTargetOffset = target;
+        var alpha = 1 - Math.Exp(-dtMs / 44);
+        var remaining = target - current;
+        var next = current + (remaining * alpha);
+        if (Math.Abs(target - next) <= 0.35)
         {
-            From = current,
-            To = target,
-            Duration = duration,
-            EasingFunction = new CubicEase
-            {
-                EasingMode = EasingMode.EaseOut
-            },
-            FillBehavior = FillBehavior.HoldEnd
-        };
-        animation.Completed += (_, _) =>
-        {
-            if (version != _smoothWheelAnimationVersion)
-                return;
-            _smoothWheelAnimationActive = false;
-            _smoothWheelTargetOffset = target;
-            WheelScroller.ScrollToVerticalOffset(target);
-        };
-        BeginAnimation(
-            SmoothWheelScrollOffsetProperty,
-            animation,
-            HandoffBehavior.SnapshotAndReplace);
+            next = target;
+            StopSmoothWheelScroll();
+        }
+        WheelScroller.ScrollToVerticalOffset(next);
+    }
+
+    private void StopSmoothWheelScroll()
+    {
+        if (!_smoothWheelAnimationActive)
+            return;
+        CompositionTarget.Rendering -= OnSmoothWheelRenderFrame;
+        _smoothWheelAnimationActive = false;
+        _smoothWheelFrameClock.Reset();
     }
 
     private void ResetSmoothWheelScroll()
     {
-        _smoothWheelAnimationVersion++;
-        _smoothWheelAnimationActive = false;
+        StopSmoothWheelScroll();
         _smoothWheelTargetOffset = 0;
-        BeginAnimation(SmoothWheelScrollOffsetProperty, null);
-        SetCurrentValue(SmoothWheelScrollOffsetProperty, 0d);
         WheelScroller.ScrollToVerticalOffset(0);
-    }
-
-    private static void OnSmoothWheelScrollOffsetChanged(
-        DependencyObject dependencyObject,
-        DependencyPropertyChangedEventArgs e)
-    {
-        if (dependencyObject is QuickPanelWindow window)
-        {
-            window.WheelScroller.ScrollToVerticalOffset(
-                (double)e.NewValue);
-        }
     }
 
     private void OnLauncherMouseWheel(
@@ -1154,10 +1429,8 @@ public partial class QuickPanelWindow : Window
             ReferenceEquals(hit, WindowSurface) ||
             ReferenceEquals(hit, GlowLayer) ||
             ReferenceEquals(hit, WheelFanLayer) ||
-            ReferenceEquals(hit, AnchorGlowSurface) ||
             ReferenceEquals(hit, MenuRoot) ||
-            ReferenceEquals(hit, MenuCanvas) ||
-            hit is System.Windows.Shapes.Path)
+            ReferenceEquals(hit, MenuCanvas))
         {
             handled = true;
             return new nint(HtTransparent);
@@ -1167,7 +1440,7 @@ public partial class QuickPanelWindow : Window
 
     private void OnDeactivated(object? sender, EventArgs e)
     {
-        if (_taskMenuOpen)
+        if (_taskMenuOpen || !_autoHideOnDeactivate)
             return;
         CancelQueuedEntranceAnimation();
         HideAnimated();

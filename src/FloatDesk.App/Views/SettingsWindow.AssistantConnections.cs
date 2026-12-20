@@ -23,7 +23,11 @@ public partial class SettingsWindow
     private CheckBox? _assistantModelEnabled;
     private TextBox? _assistantModelResult;
 
-    private void InitializeAssistantConnectionManager(Panel panel, Action? openAssistant) => InitializeCompactConnections(panel, openAssistant);
+    private void InitializeAssistantConnectionManager(Panel panel, Action? openAssistant)
+    {
+        InitializeCompactConnections(panel, openAssistant);
+        AddCapabilityModelControls(panel);
+    }
 
     private static TextBox ProfileInput(Panel panel, string label)
     {
@@ -48,6 +52,7 @@ public partial class SettingsWindow
         BuildAssistantProfileRows(settings);
         if (_assistantProfiles.SelectedItem is AssistantApiProfile profile) ShowAssistantProfile(profile);
         UpdateConnectionRoleSwitches();
+        RefreshCapabilityModels();
     }
     private async Task CommitAssistantProfilesAsync(Func<AssistantSettings, AssistantSettings> update)
     {
@@ -108,6 +113,7 @@ public partial class SettingsWindow
     {
         if (_editingAssistantProfile is not { } profile || !AssistantTextDialog.Confirm(this, "删除密钥连接", $"删除“{profile.Name}”及其保存密钥？其他连接不受影响。")) return;
         await CommitAssistantProfilesAsync(current => current with { Profiles = current.Profiles.Where(item => item.Id != profile.Id).ToArray(),
+            CapabilityModels = current.CapabilityModels.Where(item => item.ProfileId != profile.Id).ToArray(),
             Enabled = current.ActiveProfileId == profile.Id ? false : current.Enabled, ActiveProfileId = current.ActiveProfileId == profile.Id ? null : current.ActiveProfileId,
             ChatModelId = current.ActiveProfileId == profile.Id ? "" : current.ChatModelId, SearchModelId = current.SearchProfileId == profile.Id ? "" : current.SearchModelId,
             Endpoint = current.ActiveProfileId == profile.Id || current.Profiles.Count == 1 ? "" : current.Endpoint, Model = current.ActiveProfileId == profile.Id || current.Profiles.Count == 1 ? "" : current.Model,

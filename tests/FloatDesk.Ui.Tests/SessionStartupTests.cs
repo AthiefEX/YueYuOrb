@@ -7,6 +7,29 @@ namespace FloatDesk.Ui.Tests;
 public sealed class SessionStartupTests
 {
     [Fact]
+    public async Task ExistingApplicationIsSkippedForThisLoginAndOtherEntriesStillRun()
+    {
+        var runner = new RecordingRunner();
+        var existing = CreateEntry();
+        var other = CreateEntry() with { Id = Guid.NewGuid(), Order = 1 };
+        var running = true;
+        var coordinator = CreateCoordinator(runner, isAlreadyRunning:
+            (_, entry) => running && entry.Id == existing.Id);
+        var handle = CreateHandle();
+
+        Assert.Equal(1, await coordinator.RunOnceAsync(handle, [existing, other], CancellationToken.None));
+        Assert.Equal(1, runner.RunCount);
+
+        running = false;
+        Assert.Equal(0, await coordinator.RunOnceAsync(handle, [existing, other], CancellationToken.None));
+        Assert.Equal(1, runner.RunCount);
+
+        Assert.Equal(0, await coordinator.RunOnceAsync(
+            handle with { LoginInstanceId = Guid.NewGuid() }, [existing], CancellationToken.None));
+        Assert.Equal(2, runner.RunCount);
+    }
+
+    [Fact]
     public async Task ReconnectDoesNotRelaunch()
     {
         var runner = new RecordingRunner();
@@ -144,7 +167,8 @@ public sealed class SessionStartupTests
 
     private static SessionStartupCoordinator CreateCoordinator(
         RecordingRunner runner,
-        MemoryLedger? ledger = null) =>
+        MemoryLedger? ledger = null,
+        Func<SessionHandle, SessionStartupEntry, bool>? isAlreadyRunning = null) =>
         new(
             ledger ?? new MemoryLedger(),
             runner,
@@ -154,7 +178,8 @@ public sealed class SessionStartupTests
                 CanRunHidden: false,
                 CanSuppressStartupBeforeLaunch: false,
                 SupportedStartupSources: ["EnvironmentDefault"],
-                UnsupportedStartupSources: []));
+                UnsupportedStartupSources: []),
+            isAlreadyRunning);
 
     private static SessionHandle CreateHandle() => new(
         Guid.Parse("11111111-1111-1111-1111-111111111111"),

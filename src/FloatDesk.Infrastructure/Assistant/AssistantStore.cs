@@ -66,10 +66,13 @@ public sealed partial class AssistantStore(string databasePath) : IAssistantStor
     { if (string.IsNullOrWhiteSpace(value) || value.Length > maximum) throw new ArgumentException("助手内容为空或超过长度限制。"); }
 
     public async Task<AssistantSession> CreateSessionAsync(string title, CancellationToken token)
+        => await EnsureSessionAsync(Guid.NewGuid(), title, token).ConfigureAwait(false);
+
+    public async Task<AssistantSession> EnsureSessionAsync(Guid id, string title, CancellationToken token)
     {
-        Content(title, 120); var session = new AssistantSession(Guid.NewGuid(), title, DateTimeOffset.UtcNow);
+        Content(title, 120); var session = new AssistantSession(id, title, DateTimeOffset.UtcNow);
         using var connection = await OpenAsync(token).ConfigureAwait(false);
-        using var command = Command(connection, "INSERT INTO sessions VALUES($id,$title,$created)", ("$id", session.Id.ToString()), ("$title", title), ("$created", Stamp(session.CreatedAt)));
+        using var command = Command(connection, "INSERT OR IGNORE INTO sessions VALUES($id,$title,$created)", ("$id", session.Id.ToString()), ("$title", title), ("$created", Stamp(session.CreatedAt)));
         await command.ExecuteNonQueryAsync(token).ConfigureAwait(false); return session;
     }
 

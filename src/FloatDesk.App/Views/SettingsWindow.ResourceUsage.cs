@@ -5,12 +5,15 @@ namespace FloatDesk.App.Views;
 
 public partial class SettingsWindow
 {
+    private bool _resourceUsageBound;
     private IReadOnlyList<GpuUsage> _resourceGpuDevices = [];
     private long _resourceGpuLoadGeneration;
     private CancellationTokenSource? _resourceGpuCancellation;
 
-    private void InitializeResourceUsageSettings()
+    internal void BindResourceUsageModule()
     {
+        if (_resourceUsageBound) return;
+        _resourceUsageBound = true;
         IsVisibleChanged += async (_, _) =>
         {
             if (!IsVisible)

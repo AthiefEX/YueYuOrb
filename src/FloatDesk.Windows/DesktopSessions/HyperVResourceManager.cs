@@ -8,6 +8,10 @@ public sealed record HyperVAppliedResources(int CpuCount, long MemoryStartupMiB,
 public sealed class HyperVResourceManager
 {
     private readonly PowerShellHyperVHost _host = new();
+    private readonly Func<string, CancellationToken, Task<string>> _switchQuery;
+
+    public HyperVResourceManager(Func<string, CancellationToken, Task<string>>? switchQuery = null) =>
+        _switchQuery = switchQuery ?? _host.RunScriptForManagementAsyncCore;
 
     public Task ConnectNetworkAsync(Guid vmId, string switchName, CancellationToken cancellationToken) =>
         _host.RunScriptForManagementAsyncCore(BuildNetworkScript(vmId, switchName), cancellationToken);
@@ -42,13 +46,52 @@ public sealed class HyperVResourceManager
 
     public async Task<IReadOnlyList<HyperVSwitch>> ListSwitchesAsync(CancellationToken cancellationToken)
     {
-        var output = await _host.RunScriptForManagementAsyncCore("""
+        var result = await InspectSwitchesAsync(cancellationToken).ConfigureAwait(false);
+        if (result.Code is not ("Ready" or "NoSwitches")) throw new InvalidOperationException(result.Description);
+        return result.Switches;
+    }
+
+    public static string BuildSwitchInventoryScript() => """
             $ErrorActionPreference = 'Stop'
-            Import-Module Hyper-V -ErrorAction Stop
-            $switches = @(Get-VMSwitch | ForEach-Object { [pscustomobject]@{ name=$_.Name; type=[string]$_.SwitchType } })
-            ConvertTo-Json -InputObject $switches -Compress
-            """, cancellationToken).ConfigureAwait(false);
-        return ParseSwitches(output);
+            $code = 'QueryFailed'
+            $switches = @()
+            $errorType = $null
+            $hresult = 0
+            try {
+                if ($null -eq (Get-Module -ListAvailable Hyper-V | Select-Object -First 1)) { $code = 'ModuleUnavailable' }
+                else {
+                    Import-Module Hyper-V -ErrorAction Stop
+                    $vmms = Get-Service -Name vmms -ErrorAction SilentlyContinue
+                    if ($null -eq $vmms) { $code = 'VmmsUnavailable' }
+                    elseif ($vmms.Status -ne 'Running') { $code = 'VmmsNotRunning' }
+                    else {
+                        $switches = @(Get-VMSwitch -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ name=$_.Name; type=[string]$_.SwitchType } })
+                        if ($switches.Count -gt 0) { $code = 'Ready' }
+                        else {
+                            $hns = Get-Service -Name hns -ErrorAction SilentlyContinue
+                            $code = if ($null -eq $hns -or $hns.Status -ne 'Running') { 'NetworkServiceNotRunning' } else { 'NoSwitches' }
+                        }
+                    }
+                }
+            } catch { $code = 'QueryFailed'; $switches = @(); $failure=$_.Exception.GetBaseException(); $errorType=$failure.GetType().Name; $hresult=$failure.HResult }
+            [pscustomobject]@{ code=$code; switches=@($switches); errorType=$errorType; hresult=$hresult } | ConvertTo-Json -Depth 4 -Compress
+            """;
+
+    public async Task<HyperVSwitchInventory> InspectSwitchesAsync(CancellationToken cancellationToken)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        string output;
+        try { output = await _switchQuery(BuildSwitchInventoryScript(), budget.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return new("Timeout", []); }
+        if (output.Length > 1024 * 1024) throw new InvalidDataException("SwitchInventoryTooLarge");
+        using var document = JsonDocument.Parse(output);
+        var code = document.RootElement.GetProperty("code").GetString() ?? "QueryFailed";
+        var switches = ParseSwitches(document.RootElement.GetProperty("switches").GetRawText());
+        if (code == "Ready" && switches.Count == 0) code = "NoSwitches";
+        var errorType = document.RootElement.TryGetProperty("errorType", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
+        var hresult = document.RootElement.TryGetProperty("hresult", out var native) && native.TryGetInt32(out var number) ? number : 0;
+        return new(code, code == "Ready" ? switches : [], errorType, hresult);
     }
 
     public static IReadOnlyList<HyperVSwitch> ParseSwitches(string json)

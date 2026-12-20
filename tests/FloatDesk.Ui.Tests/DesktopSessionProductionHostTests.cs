@@ -9,6 +9,17 @@ namespace FloatDesk.Ui.Tests;
 public sealed class DesktopSessionProductionHostTests
 {
     [Fact]
+    public async Task KnownGuestFailureRetainsMachineCodeAndDiagnosticStage()
+    {
+        var profile = CreateProfile(Guid.NewGuid()) with { Backend = DesktopSessionBackendKind.HyperV };
+        var settings = AppSettings.CreateDefault() with { DesktopSessions = new(true, [profile], []) };
+        using var host = new DesktopSessionProductionHost(() => settings,
+            _ => new(new FakeBackend { FailureCode = "HyperVGuestAgentNotPaired" }, new FakeTransport()), new FakeStartupLedger());
+        var result = await host.StartEnvironmentAsync(profile, CancellationToken.None);
+        Assert.False(result.Success); Assert.Equal("HyperVGuestAgentNotPaired", result.ErrorCode);
+        Assert.Equal("GuestAgentHandshake", result.Stage); Assert.False(host.IsEnvironmentReady(profile.Id));
+    }
+    [Fact]
     public async Task DisconnectedHyperVEnvironmentCanReauthenticateWithoutShuttingDownGuest()
     {
         var profile = CreateProfile(Guid.NewGuid()) with { Backend = DesktopSessionBackendKind.HyperV };
@@ -188,6 +199,7 @@ public sealed class DesktopSessionProductionHostTests
 
     private sealed class FakeBackend : IDesktopSessionBackend
     {
+        public string? FailureCode { get; init; }
         private readonly Channel<SessionBackendEvent> _events =
             Channel.CreateUnbounded<SessionBackendEvent>();
         private readonly SessionCapabilities _capabilities = new(
@@ -229,6 +241,7 @@ public sealed class DesktopSessionProductionHostTests
             CancellationToken cancellationToken)
         {
             StartCalls++;
+            if (FailureCode is not null) throw new InvalidOperationException(FailureCode);
             _lastHandle = new SessionHandle(
                 profile.Id,
                 Guid.NewGuid(),

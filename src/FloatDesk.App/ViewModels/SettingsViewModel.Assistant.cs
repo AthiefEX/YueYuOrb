@@ -35,8 +35,6 @@ public partial class SettingsViewModel
     [ObservableProperty] private int _assistantTimeoutSeconds = 120;
     [ObservableProperty] private bool _assistantAlwaysOnTop = true;
     [ObservableProperty] private double _assistantOpacityPercent = 100;
-    [ObservableProperty] private bool _assistantBackgroundEnabled = false;
-    [ObservableProperty] private double _assistantBackgroundOpacityPercent = 25;
     [ObservableProperty] private bool _assistantVoiceEnabled = false;
     [ObservableProperty] private string _assistantVoiceEndpoint = "";
     [ObservableProperty] private string _assistantVoiceModel = "whisper-1";
@@ -73,8 +71,6 @@ public partial class SettingsViewModel
         AssistantTimeoutSeconds = settings.Assistant.TimeoutSeconds;
         AssistantAlwaysOnTop = settings.Assistant.Window.AlwaysOnTop;
         AssistantOpacityPercent = settings.Assistant.Window.Opacity * 100;
-        AssistantBackgroundEnabled = settings.Assistant.Window.BackgroundEnabled;
-        AssistantBackgroundOpacityPercent = settings.Assistant.Window.BackgroundOpacity * 100;
         AssistantVoiceEnabled = settings.Assistant.Voice.Enabled;
         AssistantVoiceEndpoint = settings.Assistant.Voice.Endpoint;
         AssistantVoiceModel = settings.Assistant.Voice.Model;
@@ -120,8 +116,6 @@ public partial class SettingsViewModel
             {
             AlwaysOnTop = Pick(AssistantAlwaysOnTop, _baseline.Assistant.Window.AlwaysOnTop, current.Window.AlwaysOnTop),
             Opacity = Pick(AssistantOpacityPercent, _baseline.Assistant.Window.Opacity * 100, current.Window.Opacity * 100) / 100,
-            BackgroundEnabled = Pick(AssistantBackgroundEnabled, _baseline.Assistant.Window.BackgroundEnabled, current.Window.BackgroundEnabled),
-            BackgroundOpacity = Pick(AssistantBackgroundOpacityPercent, _baseline.Assistant.Window.BackgroundOpacity * 100, current.Window.BackgroundOpacity * 100) / 100,
             },
             Voice = current.Voice with
             {

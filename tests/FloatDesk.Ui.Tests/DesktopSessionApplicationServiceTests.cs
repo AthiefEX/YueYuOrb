@@ -1,11 +1,29 @@
 using FloatDesk.App.DesktopSessions;
 using FloatDesk.Core.Contracts;
 using FloatDesk.Core.Models;
+using FloatDesk.Infrastructure.Diagnostics;
 
 namespace FloatDesk.Ui.Tests;
 
 public sealed class DesktopSessionApplicationServiceTests
 {
+    [Fact]
+    public async Task FailedLocalStartArchivesErrorForLaterExport()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "YueYuSessionIncident-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var settings = CreateSettings(enabled: true);
+            var host = new RecordingHost { StartResult = new(false, "failed") { ErrorCode = "BrokerChildSessionMismatch", Stage = "StartEnvironment" } };
+            var archive = new IncidentArchive(root);
+            using var service = new DesktopSessionApplicationService(() => settings, new MemoryLedger(), host, incidents: archive);
+            var result = await service.StartEnvironmentAsync(settings.DesktopSessions.Environments[0].Id, CancellationToken.None);
+            Assert.False(result.Success);
+            Assert.NotNull(await archive.LatestAsync(CancellationToken.None));
+        }
+        finally { Directory.Delete(root, true); }
+    }
     [Fact]
     public async Task DisabledLocalModeBlocksStartAndTasksWhileVmEnabled()
     {
@@ -206,9 +224,69 @@ public sealed class DesktopSessionApplicationServiceTests
             task.Id,
             RunId: null);
 
-    private static AppSettings CreateSettings(bool enabled)
+    /// <summary>
+    /// The status line from a failed start disappears with the window, so the failure has to reach the
+    /// app log; that file is what a user is asked for when they report the error.
+    /// </summary>
+    [Fact]
+    public async Task AFailedStartIsWrittenToTheAppLog()
     {
-        var environment = new EnvironmentProfile(
+        var settings = CreateSettings(enabled: true);
+        var host = new RecordingHost
+        {
+            StartResult = new DesktopSessionActionStatus(
+                false,
+                "桌面环境启动失败：ChildSessionsDisabled"){ErrorCode="ChildSessionsDisabled",Stage="Prepare",NativeErrorCode=5}
+        };
+        var events = new List<string>();
+        IReadOnlyDictionary<string,object?>? failureProperties=null;
+        using var service = new DesktopSessionApplicationService(
+            () => settings,
+            new MemoryLedger(),
+            host,
+            log: (eventName, properties) =>
+            {
+                events.Add(eventName);
+                if(eventName=="desktop-session.start.failed")
+                    failureProperties=properties;
+            });
+
+        var start = await service.StartEnvironmentAsync(
+            settings.DesktopSessions.Environments[0].Id,
+            CancellationToken.None);
+
+        Assert.False(start.Success);
+        Assert.Contains("desktop-session.start.failed", events);
+        Assert.NotNull(failureProperties);
+        Assert.Equal("ChildSessionsDisabled",failureProperties["errorCode"]);
+        Assert.Equal("Prepare",failureProperties["stage"]);
+        Assert.Equal(5,failureProperties["win32Error"]);
+    }
+
+    [Fact]
+    public async Task AThrowingLogDoesNotBreakTheAction()
+    {
+        var settings = CreateSettings(enabled: true);
+        var host = new RecordingHost
+        {
+            StartResult = new DesktopSessionActionStatus(false, "启动失败")
+        };
+        using var service = new DesktopSessionApplicationService(
+            () => settings,
+            new MemoryLedger(),
+            host,
+            log: (_, _) => throw new InvalidOperationException("logger is broken"));
+
+        var start = await service.StartEnvironmentAsync(
+            settings.DesktopSessions.Environments[0].Id,
+            CancellationToken.None);
+
+        Assert.False(start.Success);
+        Assert.Equal("启动失败", start.Message);
+    }
+
+    private static AppSettings CreateSettings(bool enabled)
+    {        var environment = new EnvironmentProfile(
             Guid.NewGuid(),
             "测试环境",
             DesktopSessionBackendKind.LocalChild,
@@ -263,6 +341,8 @@ public sealed class DesktopSessionApplicationServiceTests
     private sealed class RecordingHost : IDesktopSessionExecutionHost
     {
         public int StartCalls { get; private set; }
+        public DesktopSessionActionStatus StartResult { get; set; } =
+            new(true, "started");
         public int RunCalls { get; private set; }
         public DesktopTaskRunResult? RunResult { get; set; }
 
@@ -279,8 +359,7 @@ public sealed class DesktopSessionApplicationServiceTests
             CancellationToken cancellationToken)
         {
             StartCalls++;
-            return Task.FromResult(
-                new DesktopSessionActionStatus(true, "started"));
+            return Task.FromResult(StartResult);
         }
 
         public Task<DesktopSessionActionStatus> StopEnvironmentAsync(

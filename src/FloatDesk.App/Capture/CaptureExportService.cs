@@ -20,8 +20,8 @@ public static class CaptureExportService
         var bitmap = BitmapSource.Create(
             frame.Bounds.Width,
             frame.Bounds.Height,
-            frame.Bounds.Width,
-            frame.Bounds.Height,
+            96,
+            96,
             PixelFormats.Bgra32,
             null,
             pixels,
@@ -73,8 +73,8 @@ public static class CaptureExportService
         var target = new RenderTargetBitmap(
             frame.Bounds.Width,
             frame.Bounds.Height,
-            frame.Bounds.Width,
-            frame.Bounds.Height,
+            96,
+            96,
             PixelFormats.Pbgra32);
         target.Render(visual);
         target.Freeze();

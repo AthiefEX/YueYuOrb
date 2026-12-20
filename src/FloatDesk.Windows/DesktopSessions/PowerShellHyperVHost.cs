@@ -147,9 +147,10 @@ public sealed class PowerShellHyperVHost : IHyperVHost
         string script,
         CancellationToken cancellationToken)
     {
+        using var scriptFile = script.Length > 6000 ? new TemporaryPowerShellScript(script) : null;
         using var process = new Process
         {
-            StartInfo = CreateStartInfo(script)
+            StartInfo = CreateStartInfo(script, scriptFile?.Path)
         };
         if (!process.Start())
         {
@@ -210,7 +211,7 @@ public sealed class PowerShellHyperVHost : IHyperVHost
         return output.Trim();
     }
 
-    private ProcessStartInfo CreateStartInfo(string script)
+    private ProcessStartInfo CreateStartInfo(string script, string? scriptPath = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -228,8 +229,8 @@ public sealed class PowerShellHyperVHost : IHyperVHost
         startInfo.ArgumentList.Add("-NonInteractive");
         startInfo.ArgumentList.Add("-ExecutionPolicy");
         startInfo.ArgumentList.Add("Bypass");
-        startInfo.ArgumentList.Add("-Command");
-        startInfo.ArgumentList.Add("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);" + Environment.NewLine + script);
+        startInfo.ArgumentList.Add(scriptPath is null ? "-Command" : "-File");
+        startInfo.ArgumentList.Add(scriptPath ?? "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);" + Environment.NewLine + script);
         return startInfo;
     }
 

@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Interop;
 using System.Windows.Shell;
 using System.Windows.Threading;
 using FloatDesk.Core.Models;
@@ -68,30 +67,29 @@ internal sealed class HyperVConsoleWindow : Window
         _startupGuard = new NativeConsoleStartupGuard(process.Id);
         Title = $"桌面分身 · {name}";
         Width = Math.Min(width, SystemParameters.WorkArea.Width);
-        Height = Math.Min(height + 78, SystemParameters.WorkArea.Height);
+        Height = Math.Min(height + GlassWindowFrame.CaptionHeight + 30, SystemParameters.WorkArea.Height);
         MinWidth = 560; MinHeight = 360;
         Resources.MergedDictionaries.Add(new ResourceDictionary
         { Source = new Uri("/YueYuOrb;component/Resources/SettingsWindowResources.xaml", UriKind.Relative) });
         SetResourceReference(BackgroundProperty, "SettingsWindowBackgroundBrush");
         SetResourceReference(ForegroundProperty, "SettingsInkBrush");
         WindowChrome.SetWindowChrome(this, new WindowChrome
-        { CaptionHeight = 48, ResizeBorderThickness = new Thickness(7), GlassFrameThickness = new Thickness(0), UseAeroCaptionButtons = false });
+        { CaptionHeight = GlassWindowFrame.CaptionHeight, ResizeBorderThickness = new Thickness(7), GlassFrameThickness = new Thickness(0), UseAeroCaptionButtons = false });
         var shell = new Border { Style = (Style)FindResource("ToolWindowShellStyle") };
         var grid = new Grid();
-        grid.SetResourceReference(Panel.BackgroundProperty, "ToolWindowContentBrush");
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });
+        grid.SetResourceReference(FrameworkElement.StyleProperty, "ToolWindowContentGridStyle");
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(GlassWindowFrame.CaptionHeight) });
         grid.RowDefinitions.Add(new RowDefinition());
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(30) });
         var titleBar = new Grid { Style = (Style)FindResource("ToolWindowTitleBarStyle") };
         var bar = new DockPanel { LastChildFill = true };
-        var captions = new StackPanel { Orientation = Orientation.Horizontal };
+        var captions = GlassWindowFrame.CaptionButtons(this);
         WindowChrome.SetIsHitTestVisibleInChrome(captions, true);
         _menu.Style = (Style)FindResource("CaptionButtonStyle");
         _menu.ToolTip = "控制台设置";
         _menu.Click += (_, _) => OpenMenu();
-        captions.Children.Add(_menu);
-        captions.Children.Add(Caption("\uE921", "最小化", () => WindowState = WindowState.Minimized));
-        captions.Children.Add(Caption("\uE8BB", "关闭控制台", Close, close: true));
+        captions.Children.Insert(0, _menu);
+        captions.Children.Insert(1, GlassWindowFrame.CaptionDivider());
         DockPanel.SetDock(captions, Dock.Right); bar.Children.Add(captions);
         _actions.Margin = new Thickness(10, 5, 0, 5);
         WindowChrome.SetIsHitTestVisibleInChrome(_actions, true);
@@ -99,12 +97,15 @@ internal sealed class HyperVConsoleWindow : Window
         _actions.Children.Add(PowerAction("\uE74E", "保存状态", "save"));
         _actions.Children.Add(PowerAction("\uE768", "恢复／启动", "resume"));
         DockPanel.SetDock(_actions, Dock.Left); bar.Children.Add(_actions);
-        bar.Children.Add(new TextBlock { Text = name, Margin = new Thickness(14, 0, 8, 0),
-            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        var caption = new TextBlock { Text = name, Margin = new Thickness(14, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        caption.SetResourceReference(StyleProperty, "InactiveCaptionStyle");
+        GlassWindowFrame.AddEndfieldAccent(bar, rightMargin: 0);
+        bar.Children.Add(caption);
         titleBar.Children.Add(bar);
         grid.Children.Add(titleBar);
         _viewport.ClipToBounds = true;
-        _viewport.SetResourceReference(Panel.BackgroundProperty, "ToolWindowContentBrush");
+        _viewport.SetResourceReference(FrameworkElement.StyleProperty, "ToolWindowContentGridStyle");
         _viewport.RowDefinitions.Add(new RowDefinition());
         _viewport.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _viewport.ColumnDefinitions.Add(new ColumnDefinition());
@@ -131,8 +132,6 @@ internal sealed class HyperVConsoleWindow : Window
         ApplyResolutionBounds();
         Loaded += (_, _) => ApplyResolutionBounds();
         Loaded += async (_, _) => await AttachAsync();
-        SourceInitialized += (_, _) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(BlockMaximize);
-        StateChanged += (_, _) => { if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal; };
         DpiChanged += (_, _) => { ApplyResolutionBounds(); UpdateDesktopLayout(); };
         Closing += (_, e) =>
         {
@@ -152,29 +151,14 @@ internal sealed class HyperVConsoleWindow : Window
         Closed += (_, _) =>
         {
             _closed = true; _timer.Stop();
-            _startupGuard.Dispose();
+            _startupGuard.Suspend();
             if (_popup is not null) _popup.IsOpen = false;
             _attached.TrySetCanceled();
             if (_surface is null && !_process.HasExited) _process.Kill();
             _surface?.CloseConsole();
             _surface?.Dispose();
+            _ = ReleaseConsoleGuardAsync();
         };
-    }
-
-    private static nint BlockMaximize(nint window, int message, nint wParam, nint lParam, ref bool handled)
-    {
-        if ((message == 0x0112 && ((long)wParam & 0xFFF0) == 0xF030) ||
-            (message == 0x00A3 && wParam == 2)) handled = true;
-        return 0;
-    }
-
-    private Button Caption(string glyph, string label, Action action, bool close = false)
-    {
-        var button = new Button { Style = (Style)FindResource(close ? "CloseCaptionButtonStyle" : "CaptionButtonStyle"),
-            ToolTip = label, Content = new TextBlock { Text = glyph, FontFamily = (System.Windows.Media.FontFamily)FindResource("SettingsIconFont") } };
-        System.Windows.Automation.AutomationProperties.SetName(button, label);
-        button.Click += (_, _) => action();
-        return button;
     }
 
     private Button Action(string text, Func<Task> action)
@@ -238,7 +222,6 @@ internal sealed class HyperVConsoleWindow : Window
             _status.Text = exception.Message;
             _status.ToolTip = exception.Message;
             _actions.IsEnabled = false;
-            _startupGuard.Dispose();
             _surface?.Dispose();
             _viewport.Children.Clear();
             _viewport.Children.Add(new TextBlock
@@ -255,12 +238,15 @@ internal sealed class HyperVConsoleWindow : Window
     {
         var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
         // The glass shell has no outer inset; only caption/status consume space.
-        MaxWidth = _desktopWidth / dpi.DpiScaleX;
-        MaxHeight = _desktopHeight / dpi.DpiScaleY + 78;
-        MinWidth = Math.Min(480, MaxWidth);
-        MinHeight = Math.Min(320, MaxHeight);
-        Width = Math.Min(Width, MaxWidth);
-        Height = Math.Min(Height, MaxHeight);
+        var desktopWidth = _desktopWidth / dpi.DpiScaleX;
+        var desktopHeight = _desktopHeight / dpi.DpiScaleY + GlassWindowFrame.CaptionHeight + 30;
+        MinWidth = Math.Min(480, desktopWidth);
+        MinHeight = Math.Min(320, desktopHeight);
+        if (WindowState == WindowState.Normal)
+        {
+            Width = Math.Min(Width, desktopWidth);
+            Height = Math.Min(Height, desktopHeight);
+        }
     }
 
     private void UpdateDesktopLayout()
@@ -343,7 +329,7 @@ internal sealed class HyperVConsoleWindow : Window
         }));
         var border = new Border { Child = options, Width = 230, Padding = new Thickness(8), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1) };
         border.SetValue(System.Windows.Documents.TextElement.FontSizeProperty, 12.0);
-        border.SetResourceReference(Border.BackgroundProperty, "SettingsCardBrush");
+        border.SetResourceReference(FrameworkElement.StyleProperty, "ToolPopupCardStyle");
         border.SetResourceReference(Border.BorderBrushProperty, "SettingsLineBrush");
         _popup = new Popup { Child = border, PlacementTarget = _menu, Placement = PlacementMode.Bottom,
             HorizontalOffset = _menu.ActualWidth - 230, StaysOpen = false, AllowsTransparency = true };
@@ -354,6 +340,7 @@ internal sealed class HyperVConsoleWindow : Window
     {
         if (_busy) return;
         _busy = true; _actions.IsEnabled = false;
+        _startupGuard.Suspend();
         _powerOperationCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _status.Text = "正在执行，请稍候…";
         _status.ToolTip = _status.Text;
@@ -401,7 +388,11 @@ internal sealed class HyperVConsoleWindow : Window
             }
         }
         catch (Exception exception) { _status.Text = $"操作未完成：{exception.Message}"; _status.ToolTip = _status.Text; }
-        finally { _busy = false; _actions.IsEnabled = true; _powerOperationCompletion.TrySetResult(); }
+        finally
+        {
+            _busy = false; _actions.IsEnabled = true; _powerOperationCompletion.TrySetResult();
+            if (!closeAfter && !_closed) { UpdateDesktopLayout(); _startupGuard.Resume(); }
+        }
         if (closeAfter && !_closed)
         {
             AllowClose = true;
@@ -418,6 +409,7 @@ internal sealed class HyperVConsoleWindow : Window
         _closePolicyRunning = true;
         _busy = true;
         _actions.IsEnabled = false;
+        _startupGuard.Suspend();
         _status.Text = "正在按关闭设置处理虚拟机，请稍候…";
         _status.ToolTip = _status.Text;
         try
@@ -441,6 +433,7 @@ internal sealed class HyperVConsoleWindow : Window
             _busy = false;
             _actions.IsEnabled = true;
             _closePolicyRunning = false;
+            if (!_closePolicyApplied && !_closed) { UpdateDesktopLayout(); _startupGuard.Resume(); }
         }
         if (_closePolicyApplied && !_closed)
         {
@@ -450,6 +443,13 @@ internal sealed class HyperVConsoleWindow : Window
             // like the close had failed. Queue the close instead.
             _ = Dispatcher.BeginInvoke(new Action(Close), DispatcherPriority.Normal);
         }
+    }
+
+    private async Task ReleaseConsoleGuardAsync()
+    {
+        try { if (!_process.HasExited) await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (Exception error) when (error is TimeoutException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        finally { _startupGuard.Dispose(); }
     }
 
     private async Task RefreshStateAsync()

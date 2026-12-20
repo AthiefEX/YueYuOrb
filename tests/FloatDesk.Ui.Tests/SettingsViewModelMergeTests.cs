@@ -90,6 +90,33 @@ public sealed class SettingsViewModelMergeTests
     }
 
     [Fact]
+    public void OrbAppearanceAndWheelVisualStylesMergeCleanlyWithoutClobbering()
+    {
+        var original = AppSettings.CreateDefault();
+        var vm = SettingsViewModel.From(original);
+        Assert.Equal((int)OrbAppearanceStyle.CloudMoon, vm.OrbAppearanceStyleIndex);
+        Assert.Equal((int)WheelRowStyle.UnifiedPill, vm.WheelRowStyleIndex);
+        Assert.Equal((int)WheelIconStyle.SatinMorandi, vm.WheelIconStyleIndex);
+
+        vm.OrbAppearanceStyleIndex = (int)OrbAppearanceStyle.ClassicEmerald;
+        vm.WheelRowStyleIndex = (int)WheelRowStyle.RefinedDual;
+        vm.WheelIconStyleIndex = (int)WheelIconStyle.MinimalGlass;
+
+        var latest = original with
+        {
+            Orb = original.Orb with { SizeDip = 72 },
+            Wheel = original.Wheel with { VisibleRows = 6 }
+        };
+        var candidate = vm.BuildCandidate(latest);
+
+        Assert.Equal(OrbAppearanceStyle.ClassicEmerald, candidate.Orb.AppearanceStyle);
+        Assert.Equal(72, candidate.Orb.SizeDip);
+        Assert.Equal(WheelRowStyle.RefinedDual, candidate.Wheel.RowStyle);
+        Assert.Equal(WheelIconStyle.MinimalGlass, candidate.Wheel.IconStyle);
+        Assert.Equal(6, candidate.Wheel.VisibleRows);
+    }
+
+    [Fact]
     public void UneditedSettingsDoNotOverwriteConcurrentChanges()
     {
         var original = AppSettings.CreateDefault();

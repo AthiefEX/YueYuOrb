@@ -1,5 +1,6 @@
 using FloatDesk.Core.Contracts;
 using FloatDesk.Core.Models;
+using FloatDesk.Windows.DesktopSessions;
 
 namespace FloatDesk.App.DesktopSessions;
 
@@ -99,9 +100,8 @@ public sealed class DesktopSessionRuntime : IDisposable
                 cancellationToken).ConfigureAwait(false);
             if (!preparation.Succeeded)
             {
-                throw new InvalidOperationException(
-                    preparation.ErrorCode ??
-                    "Desktop session preparation failed.");
+                throw new DesktopSessionOperationException(preparation.ErrorCode??"PreparationFailed","Prepare",
+                    DesktopSessionErrorText.Describe(preparation.ErrorCode));
             }
 
             lock (_sync)

@@ -50,12 +50,16 @@ public sealed class PopupInteractionTests
         Exception? error = null;
         var thread = new Thread(() =>
         {
-            var window = new Window { Width = 300, Height = 180, Left = 100, Top = 100 };
+            // This test uses WindowFromPoint; its disposable window must not sit behind
+            // another application's foreground window on an interactive test machine.
+            var window = new Window { Width = 300, Height = 180, Left = 100, Top = 100, Topmost = true };
             try
             {
                 window.Show();
                 var textBox = new System.Windows.Controls.TextBox { Text = "可复制文字" };
                 window.Content = textBox;
+                window.Activate(); window.UpdateLayout();
+                window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 var dismissed = 0;
                 using var behavior = new OutsideClickDismissBehavior(window, () => dismissed++, () => true, installHook: false);
                 using var nativeMonitor = new OutsideClickDismissBehavior(window, () => dismissed++, () => false);

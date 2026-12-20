@@ -9,18 +9,21 @@ public sealed class OcrTranslationController
     private readonly ITranslationRegionCapture _capture;
     private readonly ITranslationRouteHost _host;
     private readonly Func<string?> _ocrLanguage;
+    private readonly Action<string>? _environmentIssue;
 
     public OcrTranslationController(
         IScreenOcrService ocr,
         ITranslationRegionCapture capture,
         ITranslationRouteHost host,
-        Func<string?>? ocrLanguage = null)
+        Func<string?>? ocrLanguage = null,
+        Action<string>? environmentIssue = null)
     {
         _ocr = ocr ?? throw new ArgumentNullException(nameof(ocr));
         _capture = capture ??
             throw new ArgumentNullException(nameof(capture));
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _ocrLanguage = ocrLanguage ?? (static () => null);
+        _environmentIssue = environmentIssue;
     }
 
     public async Task RunAsync(
@@ -75,6 +78,7 @@ public sealed class OcrTranslationController
 
             if (ocrResult.ErrorCode is { Length: > 0 } errorCode)
             {
+                if (errorCode == "OcrLanguageUnavailable") _environmentIssue?.Invoke(errorCode);
                 _host.ShowError(
                     capturedOperation,
                     ResolveOcrFailure(errorCode));

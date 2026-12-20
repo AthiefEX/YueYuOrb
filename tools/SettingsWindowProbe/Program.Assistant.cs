@@ -69,13 +69,23 @@ internal static partial class Program
             { ThemeService.Apply(theme); await coordinator.UpdateAsync(current => current with { General = current.General with { Theme = theme } }, token); window.Width = width; window.UpdateLayout(); CaptureProbeWindow(window, Path.Combine(output, $"assistant-{theme}-{width:0}.png")); }
             var scroll = (FrameworkElement)typeof(AssistantWindow).GetField("_scroll", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
             await VerifyWindowBackdropTransparencyAsync(window, window.WindowOpacitySlider, scroll, "assistant");
-            window.Close(); if (window.IsVisible) throw new InvalidOperationException("Assistant close should hide a reusable window.");
-            window.Show(); window.UpdateLayout();
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
+            window.Close();
+            if (!closed || runtime.ConfirmTool is not null || runtime.ConfirmOutbound is not null)
+                throw new InvalidOperationException("Assistant close did not release its window callbacks.");
+            using var reopenedRuntime = new AssistantRuntime(() => coordinator.Current.Assistant, store, new AssistantApiClient(http), new AssistantProbeCredentials());
+            using var reopened = new AssistantWindow(paths, coordinator, store, reopenedRuntime, () => { });
+            reopened.Show();
+            await Task.Delay(250, token);
+            if (reopened.CurrentSessionId is null ||
+                !(await reopenedRuntime.LoadMessagesAsync(session.Id, token)).Any(message => message.Content == "本地流式测试回复"))
+                throw new InvalidOperationException("Reopening the assistant failed to load saved history.");
             var panel = new QuickPanelWindow(); panel.Apply(coordinator.Current, false, "probe");
             if (((FrameworkElement)panel.FindName("AssistantButton")).Visibility != Visibility.Visible) throw new InvalidOperationException("Enabled assistant has no wheel entry.");
             panel.Apply(coordinator.Current with { Assistant = coordinator.Current.Assistant with { Enabled = false } }, false, "probe");
             if (((FrameworkElement)panel.FindName("AssistantButton")).Visibility != Visibility.Collapsed) throw new InvalidOperationException("Disabled assistant retains an active wheel entry."); panel.Close();
-            Console.WriteLine("assistant.realSettingsSevenTabs=PASS;realLoopbackSseChatAndSqlite=PASS;realWindowResizeHideReopen=PASS;wheelEnableDisable=PASS");
+            Console.WriteLine("assistant.realSettingsSevenTabs=PASS;realLoopbackSseChatAndSqlite=PASS;realWindowCloseAndReload=PASS;wheelEnableDisable=PASS");
         }
         finally { settingsWindow.Hide(); window.Dispose(); listener.Stop(); }
     }

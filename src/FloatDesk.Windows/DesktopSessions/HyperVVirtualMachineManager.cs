@@ -36,7 +36,7 @@ public sealed record HyperVVmCreateRequest(
 
 public sealed record HyperVVmDeleteRequest(Guid VmId, bool DeleteConfiguration, bool DeleteDisk);
 
-public sealed class HyperVVirtualMachineManager
+public sealed partial class HyperVVirtualMachineManager
 {
     private readonly PowerShellHyperVHost _host;
 
@@ -111,18 +111,7 @@ public sealed class HyperVVirtualMachineManager
     }
 
     public static string BuildDeleteScript(Guid vmId, bool deleteDisk)
-    {
-        return $$"""
-            $ErrorActionPreference = 'Stop'
-            Import-Module Hyper-V -ErrorAction Stop
-            $vm = Get-VM -Id ([guid]'{{vmId:D}}') -ErrorAction Stop
-            if ($vm.State -ne 'Off') { throw 'HyperVVmMustBeOff' }
-            $paths = @($vm.HardDrives | ForEach-Object { $_.Path })
-            Remove-VM -VM $vm -Force -Confirm:$false -ErrorAction Stop
-            if ({{(deleteDisk ? "$true" : "$false")}}) { $paths | Where-Object { $_ -and (Test-Path $_) } | Remove-Item -Force }
-            'ok'
-            """;
-    }
+        => HyperVVmDeletion.BuildDeleteScript(vmId, deleteDisk);
 
     public static void ValidateCreate(HyperVVmCreateRequest request)
     {

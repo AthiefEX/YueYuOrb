@@ -2,6 +2,7 @@ using System.Diagnostics;
 
 namespace FloatDesk.Ui.Tests;
 
+[Collection("WPF")]
 public sealed class SettingsWindowLifecycleTests
 {
     [Theory]
@@ -25,7 +26,9 @@ public sealed class SettingsWindowLifecycleTests
 
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        // The default path opens several settings profiles and the automation UI.
+        using var timeout = new CancellationTokenSource(
+            TimeSpan.FromSeconds(string.IsNullOrEmpty(probeArgument) ? 30 : 15));
         try
         {
             await process.WaitForExitAsync(timeout.Token);

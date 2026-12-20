@@ -15,6 +15,10 @@ public partial class SettingsWindow
 {
     private SteamNetworkController? _networkController;
     private TextBlock _networkStatus = null!;
+    private readonly TextBlock _networkRunning = new() { FontSize = 12 };
+    private Border _networkRunningBadge = null!;
+    private Border _networkCertificateBadge = null!;
+    private Button _networkRunButton = null!;
     private TextBox _networkPacAddress = null!;
     private TextBlock _networkDiagnosis = null!;
     private TextBlock _networkCertificateStatus = null!;
@@ -30,31 +34,13 @@ public partial class SettingsWindow
     private void InitializeNetworkSettings(SteamNetworkController? controller)
     {
         _networkController = controller;
-        _networkTab = new TabItem { Header = "网络加速", Style = (Style)FindResource("NavigationTabItemStyle") };
-        AutomationProperties.SetName(_networkTab, "网络加速");
+        var page = new DockPanel { Margin = new Thickness(20, 12, 20, 20) };
+        page.Children.Add(CreateNetworkControlCard());
         var tabs = CategoryTabs();
-        tabs.Margin = new Thickness(28, 16, 28, 24);
+        page.Children.Add(tabs);
         var settings = new StackPanel();
         settings.Children.Add(SectionTitle("Steam 定向加速"));
         settings.Children.Add(Description("无需额外软件。兼容模式直接接入 Steam 的网页连接，不依赖客户端采用系统代理。握手被重置时会对同一节点快速重试，减少首屏等待。"));
-        settings.Children.Add(ButtonRow(
-            NetworkAction("开始加速", StartNetworkAsync),
-            NetworkAction("停止加速", () => controller?.StopAsync() ?? Task.CompletedTask)));
-        settings.Children.Add(ButtonRow(
-            NetworkAction("清除最近失败", () =>
-            {
-                controller?.ClearLastFailure();
-                return Task.CompletedTask;
-            })));
-        _networkStatus = Description("");
-        _networkStatus.Margin = new Thickness(0, 10, 0, 8);
-        settings.Children.Add(_networkStatus);
-        _networkCertificateStatus = Description("证书状态：正在检查…");
-        AutomationProperties.SetName(_networkCertificateStatus, "网络加速证书状态");
-        settings.Children.Add(_networkCertificateStatus);
-        settings.Children.Add(ButtonRow(
-            NetworkAction("安装证书", () => controller?.InstallCertificateAsync(CancellationToken.None) ?? Task.CompletedTask),
-            NetworkAction("卸载证书", () => controller?.UninstallCertificateAsync(CancellationToken.None) ?? Task.CompletedTask)));
         settings.Children.Add(Description("首次安装需要管理员授权，将安装月语网络后台与计算机级信任证书。安装后日常开始、停止和重开软件均在后台完成；卸载证书会先停止加速并卸载专用网络后台。"));
         settings.Children.Add(NetworkToggle("Steam 兼容模式（证书 + hosts，推荐）", nameof(SettingsViewModel.NetworkCompatibility)));
         settings.Children.Add(Description("仅接入选定 Steam 域名。停止后还原 hosts 并删除叶密钥，计算机根证书保留至明确卸载。根私钥由后台服务保护且不可导出，不交给界面进程；解密内容不记录。"));
@@ -84,20 +70,58 @@ public partial class SettingsWindow
         diagnosis.Children.Add(Description("入口响应不代表登录、订阅和下载全部正常。检测保留原站点证书验证，结果不包含账号或网页内容。“恢复网络配置”只恢复运行期修改；彻底移除后台与证书请点击“卸载证书”。"));
         diagnosis.Children.Add(ButtonRow(
             NetworkAction("检测直连", () => DiagnoseNetworkAsync(false)),
-            NetworkAction("检测加速", () => DiagnoseNetworkAsync(true)),
-            NetworkAction("恢复网络配置", () => controller?.RecoverRuntimeAsync(CancellationToken.None) ?? Task.CompletedTask)));
+            NetworkAction("检测加速", () => DiagnoseNetworkAsync(true))));
         _networkDiagnosis = Description("尚未检测。");
         _networkDiagnosis.Margin = new Thickness(0, 14, 0, 0);
         diagnosis.Children.Add(_networkDiagnosis);
         var diagnosticCard = Card(); diagnosticCard.Child = diagnosis;
-        AddCategory(tabs, "检测与恢复", diagnosticCard);
-        _networkTab.Content = tabs;
-        SettingsTabControl.Items.Insert(Math.Max(0, SettingsTabControl.Items.Count - 1), _networkTab);
+        AddCategory(tabs, "连通记录", diagnosticCard);
+        _networkTab = AddFeaturePage("network", "网络加速", page);
         if (controller is not null) controller.Changed += RefreshNetworkStatus;
         _networkStatusTimer.Tick += (_, _) => RefreshNetworkStatus();
         IsVisibleChanged += (_, _) => { if (IsVisible) _networkStatusTimer.Start(); else _networkStatusTimer.Stop(); };
         Closed += (_, _) => { _networkStatusTimer.Stop(); if (controller is not null) controller.Changed -= RefreshNetworkStatus; };
         RefreshNetworkStatus();
+    }
+
+    private Border CreateNetworkControlCard()
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(SectionTitle("网络加速"));
+        _networkStatus = Description("");
+        _networkStatus.Margin = new Thickness(0, 3, 0, 6);
+        panel.Children.Add(_networkStatus);
+        _networkCertificateStatus = Description("证书状态：正在检查…");
+        AutomationProperties.SetName(_networkCertificateStatus, "网络加速证书状态");
+        _networkRunningBadge = StatusBadge(_networkRunning, "Warning");
+        _networkCertificateBadge = StatusBadge(_networkCertificateStatus, "Warning");
+        var badges = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
+        badges.Children.Add(_networkRunningBadge);
+        badges.Children.Add(_networkCertificateBadge);
+        panel.Children.Add(badges);
+
+        _networkRunButton = NetworkAction("开始加速", () => _networkController?.IsRunning == true
+            ? _networkController.StopAsync() : StartNetworkAsync(), "PrimaryActionButtonStyle");
+        panel.Children.Add(ButtonRow(
+            _networkRunButton,
+            NetworkAction("连通检测", async () =>
+            {
+                await DiagnoseNetworkAsync(_networkController?.IsRunning == true);
+                if (_networkTab.Content is DockPanel page && page.Children.OfType<TabControl>().FirstOrDefault() is { } tabs)
+                    tabs.SelectedIndex = 2;
+            }),
+            ActionMenu("···", "更多网络操作",
+                MenuAction("安装证书", async (_, _) => await RunNetworkActionAsync(() => _networkController!.InstallCertificateAsync(CancellationToken.None))),
+                MenuAction("恢复网络配置", async (_, _) => await RunNetworkActionAsync(() => _networkController!.RecoverRuntimeAsync(CancellationToken.None))),
+                MenuAction("清除最近失败", async (_, _) => await RunNetworkActionAsync(() =>
+                {
+                    _networkController!.ClearLastFailure();
+                    return Task.CompletedTask;
+                })),
+                MenuAction("卸载证书", async (_, _) => await RunNetworkActionAsync(() => _networkController!.UninstallCertificateAsync(CancellationToken.None)), danger: true))));
+        var card = SettingsGroup(panel);
+        DockPanel.SetDock(card, Dock.Top);
+        return card;
     }
 
     private CheckBox NetworkToggle(string text, string property)
@@ -107,20 +131,25 @@ public partial class SettingsWindow
         return toggle;
     }
 
-    private Button NetworkAction(string text, Func<Task> action)
+    private Button NetworkAction(string text, Func<Task> action, string style = "ActionButtonStyle") =>
+        Button(text, async (_, _) => await RunNetworkActionAsync(action), style);
+
+    private async Task RunNetworkActionAsync(Func<Task> action)
     {
-        var button = Button(text, async (_, _) =>
+        if (_networkBusy || _networkController is null || _networkController.IsBusy) return;
+        _networkBusy = true;
+        _networkActionError = null;
+        _networkTab.IsEnabled = false;
+        try { await action(); }
+        catch (Exception error) when (error is IOException or InvalidOperationException or Win32Exception or UnauthorizedAccessException or SocketException or JsonException or OperationCanceledException or TimeoutException or System.Security.Cryptography.CryptographicException)
+        { _networkActionError = error.Message; }
+        finally
         {
-            if (_networkBusy || _networkController is null || _networkController.IsBusy) return;
-            _networkBusy = true;
-            _networkActionError = null;
-            _networkTab.IsEnabled = false;
-            try { await action(); }
-            catch (Exception error) when (error is IOException or InvalidOperationException or Win32Exception or UnauthorizedAccessException or SocketException or JsonException or OperationCanceledException or TimeoutException or System.Security.Cryptography.CryptographicException)
-            { _networkActionError = error.Message; }
-            finally { _networkBusy = false; _networkTab.IsEnabled = true; _certificateStatusUpdated = DateTime.MinValue; RefreshNetworkStatus(); }
-        });
-        return button;
+            _networkBusy = false;
+            _networkTab.IsEnabled = true;
+            _certificateStatusUpdated = DateTime.MinValue;
+            RefreshNetworkStatus();
+        }
     }
 
     private async Task StartNetworkAsync()
@@ -142,6 +171,11 @@ public partial class SettingsWindow
     private void RefreshNetworkStatus()
     {
         if (!Dispatcher.CheckAccess()) { _ = Dispatcher.InvokeAsync(RefreshNetworkStatus); return; }
+        var running = _networkController?.IsRunning == true;
+        _networkRunning.Text = _networkBusy ? "处理中" : running ? "加速运行中" : "已停止";
+        SetStatusBadgeTone(_networkRunningBadge, _networkRunning, running ? "Success" : "Warning");
+        _networkRunButton.Content = running ? "停止加速" : "开始加速";
+        _networkRunButton.IsEnabled = !_networkBusy && _networkController is not null;
         _networkStatus.Text = _networkController?.Status ?? "当前为界面预览，未连接网络运行时。";
         if (_networkActionError is not null) _networkStatus.Text += Environment.NewLine + _networkActionError;
         _networkPacAddress.Text = _networkController?.PacUri?.AbsoluteUri ?? "";
@@ -157,6 +191,8 @@ public partial class SettingsWindow
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             var status = await SteamBackgroundClient.StatusAsync(timeout.Token);
             _networkCertificateStatus.Text = "证书状态：" + status;
+            SetStatusBadgeTone(_networkCertificateBadge, _networkCertificateStatus,
+                status.StartsWith("已安装", StringComparison.Ordinal) ? "Success" : "Warning");
             _certificateStatusUpdated = DateTime.UtcNow;
         }
         finally { _certificateStatusRefreshing = false; }

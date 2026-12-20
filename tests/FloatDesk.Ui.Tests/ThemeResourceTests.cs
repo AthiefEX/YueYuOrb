@@ -77,7 +77,8 @@ public sealed class ThemeResourceTests
             "MenuStrongBrush",
             "MenuMutedBrush",
             "MenuDockGlassBrush",
-            "MenuActionBeamBrush"
+            "MenuPillGlassBrush",
+            "MenuPillBorderBrush"
         };
 
         ThemeService.ApplyToResources(
@@ -127,6 +128,10 @@ public sealed class ThemeResourceTests
     {
         var runtime = File.ReadAllText(FindRepoFile(
             "src/FloatDesk.App/AppRuntime.cs"));
+        var capture = File.ReadAllText(FindRepoFile(
+            "src/FloatDesk.App/Coordination/AppRuntime.Capture.cs"));
+        var translation = File.ReadAllText(FindRepoFile(
+            "src/FloatDesk.App/Translation/AppRuntime.Translation.cs"));
         var coordinator = File.ReadAllText(FindRepoFile(
             "src/FloatDesk.App/Coordination/WindowCoordinator.cs"));
         var subtitle = File.ReadAllText(FindRepoFile(
@@ -136,7 +141,7 @@ public sealed class ThemeResourceTests
 
         Assert.Contains(
             "RegisterCaptureHiddenWindow(_translationOverlay)",
-            runtime,
+            translation,
             StringComparison.Ordinal);
         Assert.Contains(
             "HandleDisplayTopologyChanged()",
@@ -144,11 +149,11 @@ public sealed class ThemeResourceTests
             StringComparison.Ordinal);
         Assert.Contains(
             "PauseForCapture()",
-            runtime,
+            capture,
             StringComparison.Ordinal);
         Assert.Contains(
             "ResumeAfterCapture()",
-            runtime,
+            capture,
             StringComparison.Ordinal);
         Assert.Contains(
             "_captureHiddenWindows",
@@ -261,59 +266,72 @@ public sealed class ThemeResourceTests
     }
 
     [Fact(Timeout = 10_000)]
-    public async Task WheelLauncherLabelsFollowThemeResources()
+    public async Task WheelLauncherLabelsUseTheConfiguredThemePair()
     {
         Exception? failure = null;
         var thread = new Thread(() =>
         {
             try
             {
-                var lightBackground = Color.FromRgb(250, 251, 252);
-                var lightForeground = Color.FromRgb(20, 30, 45);
-                var darkBackground = Color.FromRgb(32, 40, 52);
-                var darkForeground = Color.FromRgb(240, 246, 255);
                 var window = new FloatDesk.App.Views.QuickPanelWindow();
-                window.Resources["MenuLabelBrush"] =
-                    new SolidColorBrush(lightBackground);
-                window.Resources["MenuStrongBrush"] =
-                    new SolidColorBrush(lightForeground);
+                var launcher = new LauncherItem(
+                    Guid.NewGuid(),
+                    "主题测试应用",
+                    LauncherKind.Exe,
+                    @"C://Apps//theme.exe",
+                    [],
+                    null,
+                    0,
+                    ShowInWheel: true);
 
-                var settings = AppSettings.CreateDefault() with
-                {
-                    Launchers =
-                    [
-                        new LauncherItem(
-                            Guid.NewGuid(),
-                            "主题测试应用",
-                            LauncherKind.Exe,
-                            @"C:\Apps\theme.exe",
-                            [],
-                            null,
-                            0,
-                            ShowInWheel: true)
-                    ]
-                };
+                // The shipped defaults are exactly the capsule colours the theme brushes used to
+                // carry, so an untouched install looks like it always did.
                 window.Apply(
-                    settings,
+                    AppSettings.CreateDefault() with
+                    {
+                        General = new GeneralSettings(false, AppTheme.Light),
+                        Launchers = [launcher]
+                    },
                     manualLockEnabled: false,
                     inputStatus: "等待前台应用");
                 AssertWheelLabelColors(
                     window,
-                    lightBackground,
-                    lightForeground);
+                    Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF),
+                    Color.FromRgb(0x18, 0x34, 0x5B));
 
-                window.Resources["MenuLabelBrush"] =
-                    new SolidColorBrush(darkBackground);
-                window.Resources["MenuStrongBrush"] =
-                    new SolidColorBrush(darkForeground);
                 window.Apply(
-                    settings,
+                    AppSettings.CreateDefault() with
+                    {
+                        General = new GeneralSettings(false, AppTheme.Dark),
+                        Launchers = [launcher]
+                    },
                     manualLockEnabled: false,
                     inputStatus: "等待前台应用");
                 AssertWheelLabelColors(
                     window,
-                    darkBackground,
-                    darkForeground);
+                    Color.FromArgb(0xB3, 0x2A, 0x35, 0x41),
+                    Color.FromRgb(0xF4, 0xF8, 0xFF));
+
+                // A custom colour pair replaces the theme pair, and the opacity dial multiplies the
+                // colour's own alpha instead of overriding it.
+                window.Apply(
+                    AppSettings.CreateDefault() with
+                    {
+                        General = new GeneralSettings(false, AppTheme.Dark),
+                        Launchers = [launcher],
+                        Wheel = new WheelSettings
+                        {
+                            LabelColorDark = "#FF5A6E",
+                            LabelOpacityDark = 40,
+                            LabelTextColorDark = "#FFF3F6"
+                        }
+                    },
+                    manualLockEnabled: false,
+                    inputStatus: "等待前台应用");
+                AssertWheelLabelColors(
+                    window,
+                    Color.FromArgb(102, 0xFF, 0x5A, 0x6E),
+                    Color.FromRgb(0xFF, 0xF3, 0xF6));
             }
             catch (Exception exception)
             {
@@ -387,16 +405,21 @@ public sealed class ThemeResourceTests
                     Name: "主题测试应用"
                 });
         var content = Assert.IsType<Grid>(button.Content);
-        var label = Assert.Single(
-            content.Children.OfType<Border>(),
-            candidate =>
-                Grid.GetColumn(candidate) == 1 &&
-                candidate.Child is TextBlock);
-        var text = Assert.IsType<TextBlock>(label.Child);
+        var pill = Assert.Single(
+            content.Children.OfType<FloatDesk.App.Views.WheelLabelPill>(),
+            candidate => Grid.GetColumn(candidate) == 1);
+        var glass = Assert.IsType<Border>(pill.Children[0]);
+        var text = Assert.IsType<TextBlock>(
+            Assert.IsType<Grid>(glass.Child).Children.OfType<TextBlock>().Single());
 
-        Assert.Equal(
-            expectedBackground,
-            Assert.IsType<SolidColorBrush>(label.Background).Color);
+        // In UnifiedPill the frosted fill lives on the shared RowShell (WheelRowChrome.ShellBackground)
+        // while RefinedDual and ClassicGlass paint directly on the inner label border.
+        var fill = Assert.IsType<SolidColorBrush>(
+            glass.Background is SolidColorBrush { Color.A: 0 }
+                ? FloatDesk.App.Views.WheelRowChrome.GetShellBackground(button)
+                : glass.Background);
+        Assert.Equal(expectedBackground, fill.Color);
+        Assert.True(fill.Color.A < byte.MaxValue, "the capsule fill must stay translucent");
         Assert.Equal(
             expectedForeground,
             Assert.IsType<SolidColorBrush>(text.Foreground).Color);

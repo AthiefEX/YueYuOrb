@@ -7,7 +7,8 @@ public static class StartupApplicationRunner
 {
     public static async Task<CommandResult> RunAsync(
         SessionCommand command,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, bool>? isAlreadyRunningInHost = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         if (command.Kind != SessionCommandKind.LaunchApplication ||
@@ -41,6 +42,18 @@ public static class StartupApplicationRunner
 
         if (!File.Exists(executablePath))
             return Failed(command, "StartupPathMissing");
+
+        if (isAlreadyRunningInHost?.Invoke(executablePath) == true)
+        {
+            return new CommandResult(
+                command.CommandId,
+                true,
+                false,
+                null)
+            {
+                DataJson = "{\"skipped\":\"already-running-in-host-session\"}"
+            };
+        }
 
         var extension = Path.GetExtension(executablePath);
         if (string.Equals(

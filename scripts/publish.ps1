@@ -2,7 +2,9 @@ param(
     [string]$Version = '1.4.0',
     [switch]$Installer,
     [string]$IsccPath = '',
-    [string]$ArtifactRoot = ''
+    [string]$ArtifactRoot = '',
+    [string]$TestFilter = '',
+    [switch]$SkipTests
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +21,8 @@ $sessionAgentDirectory = Join-Path $publishDirectory 'desktop-sessions/agent'
 $sessionClientDirectory = Join-Path $publishDirectory 'desktop-sessions/client'
 $sessionBrokerDirectory = Join-Path $publishDirectory 'desktop-sessions/broker'
 $mcpDirectory = Join-Path $publishDirectory 'desktop-sessions/mcp'
+$clientStage = Join-Path $artifactRoot 'build/host-payload/client'
+$mcpStage = Join-Path $artifactRoot 'build/host-payload/mcp'
 $testResults = Join-Path $artifactRoot 'test-results'
 $zipPath = Join-Path $artifactRoot "YueYuOrb-$Version-win-x64-portable.zip"
 $sessionAgentZipPath = Join-Path $artifactRoot "YueYuOrb-$Version-session-agent-win-x64.zip"
@@ -28,6 +32,7 @@ $buildArguments = @(
     '-p:UseArtifactsOutput=true',
     "-p:ArtifactsPath=$(Join-Path $artifactRoot 'build')"
 )
+$publishArguments = @('-p:DebugType=None') + $buildArguments
 
 $resolvedRoot = [System.IO.Path]::GetFullPath($root)
 $resolvedArtifacts = [System.IO.Path]::GetFullPath($artifactRoot)
@@ -44,15 +49,30 @@ New-Item -ItemType Directory -Force -Path $testResults | Out-Null
 
 Push-Location $root
 try {
+    Push-Location (Join-Path $root 'src/FloatDesk.Assistant.Web')
+    try {
+        pnpm install --frozen-lockfile
+        if ($LASTEXITCODE -ne 0) { throw 'Assistant frontend dependency restore failed.' }
+        $previousNodeEnvironment = $env:NODE_ENV
+        try {
+            $env:NODE_ENV = 'production'
+            pnpm exec rspack build -c rspack.config.ts
+            if ($LASTEXITCODE -ne 0) { throw 'Assistant frontend build failed.' }
+        } finally { $env:NODE_ENV = $previousNodeEnvironment }
+    } finally { Pop-Location }
+
     dotnet restore FloatDesk.sln --locked-mode -p:NuGetAudit=false @buildArguments
     if ($LASTEXITCODE -ne 0) { throw 'Locked restore failed.' }
 
     dotnet build FloatDesk.sln -c Release --no-restore @buildArguments
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 
-    dotnet test FloatDesk.sln -c Release --no-build `
-        --logger trx --results-directory $testResults @buildArguments
-    if ($LASTEXITCODE -ne 0) { throw 'Release tests failed.' }
+    if (-not $SkipTests) {
+        $testFilterArguments = if ([string]::IsNullOrWhiteSpace($TestFilter)) { @() } else { @('--filter', $TestFilter) }
+        dotnet test FloatDesk.sln -c Release --no-build `
+            --logger trx --results-directory $testResults @testFilterArguments @buildArguments
+        if ($LASTEXITCODE -ne 0) { throw 'Release tests failed.' }
+    }
 
     dotnet publish src/FloatDesk.App/FloatDesk.App.csproj -c Release `
         -r win-x64 --self-contained true `
@@ -60,16 +80,17 @@ try {
         -p:PublishTrimmed=false `
         -p:NuGetAudit=false `
         "-p:Version=$Version" `
-        -o $publishDirectory @buildArguments
+        -o $publishDirectory @publishArguments
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
 
     dotnet publish src/FloatDesk.SessionAgent/FloatDesk.SessionAgent.csproj `
         -c Release -r win-x64 --self-contained true --no-restore `
-        -p:PublishSingleFile=false `
+        -p:PublishSingleFile=true `
+        -p:EnableCompressionInSingleFile=true `
         -p:PublishTrimmed=false `
         -p:NuGetAudit=false `
         "-p:Version=$Version" `
-        -o $sessionAgentDirectory @buildArguments
+        -o $sessionAgentDirectory @publishArguments
     if ($LASTEXITCODE -ne 0) { throw 'Session agent publish failed.' }
 
     $sessionAgentHash = Get-FileHash -Algorithm SHA256 `
@@ -80,31 +101,38 @@ try {
             -Encoding ascii
 
     dotnet publish src/FloatDesk.SessionClient/FloatDesk.SessionClient.csproj `
-        -c Release -r win-x64 --self-contained true --no-restore `
+        -c Release -r win-x64 --self-contained true `
+        -p:SharedDesktopRuntime=true -p:RestoreLockedMode=true `
         -p:PublishSingleFile=false `
         -p:PublishTrimmed=false `
         -p:NuGetAudit=false `
         "-p:Version=$Version" `
-        -o $sessionClientDirectory @buildArguments
+        -o $clientStage @publishArguments
     if ($LASTEXITCODE -ne 0) { throw 'Session client publish failed.' }
+    & (Join-Path $PSScriptRoot 'merge-host-payload.ps1') -PublishDirectory $publishDirectory -StagedHelper $clientStage -Component client
+    if (-not (Test-Path -LiteralPath (Join-Path $sessionClientDirectory 'YueYuOrb.SessionClient.exe'))) { throw 'Session client launcher is missing.' }
 
     dotnet publish src/FloatDesk.SessionBroker/FloatDesk.SessionBroker.csproj `
         -c Release -r win-x64 --self-contained true --no-restore `
         -p:PublishSingleFile=true `
+        -p:EnableCompressionInSingleFile=true `
         -p:PublishTrimmed=false `
         -p:NuGetAudit=false `
         "-p:Version=$Version" `
-        -o $sessionBrokerDirectory @buildArguments
+        -o $sessionBrokerDirectory @publishArguments
     if ($LASTEXITCODE -ne 0) { throw 'Session broker publish failed.' }
 
     dotnet publish src/FloatDesk.McpServer/FloatDesk.McpServer.csproj `
-        -c Release -r win-x64 --self-contained true --no-restore `
+        -c Release -r win-x64 --self-contained true `
+        -p:SharedDesktopRuntime=true -p:RestoreLockedMode=true `
         -p:PublishSingleFile=false `
         -p:PublishTrimmed=false `
         -p:NuGetAudit=false `
         "-p:Version=$Version" `
-        -o $mcpDirectory @buildArguments
+        -o $mcpStage @publishArguments
     if ($LASTEXITCODE -ne 0) { throw 'MCP server publish failed.' }
+    & (Join-Path $PSScriptRoot 'merge-host-payload.ps1') -PublishDirectory $publishDirectory -StagedHelper $mcpStage -Component mcp
+    if (-not (Test-Path -LiteralPath (Join-Path $mcpDirectory 'YueYuOrb.McpServer.exe'))) { throw 'MCP launcher is missing.' }
 
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') `
         -Destination (Join-Path $publishDirectory 'LICENSE')
@@ -118,6 +146,15 @@ try {
         -Destination (Join-Path $docsDirectory 'user-guide.md')
     Copy-Item -LiteralPath (Join-Path $root 'docs/desktop-automation-guide.md') `
         -Destination (Join-Path $docsDirectory 'desktop-automation-guide.md')
+    Copy-Item -LiteralPath (Join-Path $root 'docs/repair-rule-catalog.md') `
+        -Destination (Join-Path $docsDirectory 'repair-rule-catalog.md')
+    Copy-Item -LiteralPath (Join-Path $root 'docs/repair-readiness-matrix.md') `
+        -Destination (Join-Path $docsDirectory 'repair-readiness-matrix.md')
+    $releaseHandover = Join-Path $root "docs/project-handover-$Version.md"
+    if (Test-Path -LiteralPath $releaseHandover) {
+        Copy-Item -LiteralPath $releaseHandover `
+            -Destination (Join-Path $docsDirectory "project-handover-$Version.md")
+    }
     foreach ($assistantDocument in @('ai-assistant-guide.md', 'ai-assistant-example-role.json', 'ai-assistant-example-SKILL.md', 'third-party-notices.md', 'third-party-pdfpig-LICENSE.txt')) {
         Copy-Item -LiteralPath (Join-Path $root "docs/$assistantDocument") -Destination (Join-Path $docsDirectory $assistantDocument)
     }

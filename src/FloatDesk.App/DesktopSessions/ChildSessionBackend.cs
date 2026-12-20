@@ -140,14 +140,13 @@ public sealed class ChildSessionBackend :
         if (!preparation.Succeeded)
         {
             throw new InvalidOperationException(
-                preparation.ErrorCode ??
-                "Desktop session preparation failed.");
+                DesktopSessionErrorText.Describe(preparation.ErrorCode));
         }
 
         if (profile.Backend != DesktopSessionBackendKind.LocalChild)
         {
             throw new InvalidOperationException(
-                "This backend only supports local child sessions.");
+                "该环境不是本机子会话后端，无法用它启动子会话。");
         }
 
         lock (_sync)
@@ -155,7 +154,7 @@ public sealed class ChildSessionBackend :
             if (_launching || _active is not null)
             {
                 throw new InvalidOperationException(
-                    "A local child session is already active.");
+                    "已有一个本机子会话在运行；请先停止它，或先在设置里清理遗留会话。");
             }
 
             if (TryGetExistingChildSessionId(out var existingSessionId))
@@ -207,7 +206,7 @@ public sealed class ChildSessionBackend :
                 if (_active is not null)
                 {
                     throw new InvalidOperationException(
-                        "A local child session is already active.");
+                        "已有一个本机子会话在运行；请先停止它，或先在设置里清理遗留会话。");
                 }
 
                 _active = active;
@@ -385,7 +384,11 @@ public sealed class ChildSessionBackend :
     private bool TryGetExistingChildSessionId(out uint sessionId)
     {
         if (!_native.TryGetChildSessionId(out sessionId))
+        {
+            if(_native.LastChildSessionQueryError!=0)
+                throw new DesktopSessionOperationException("ChildSessionQueryFailed","ExistenceQuery",ChildSessionQueryFailure.ForRefusal(_native.LastChildSessionQueryError),_native.LastChildSessionQueryError);
             return false;
+        }
         return sessionId is not (0 or NoChildSession);
     }
 

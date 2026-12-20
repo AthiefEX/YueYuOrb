@@ -1,8 +1,10 @@
 namespace FloatDesk.Core.Models;
 
 public enum AppTheme { System, Light, Dark }
+public enum UiVisualStyle { CloudMoonGlass = 0, Endfield = 1 }
 public enum OrbImageShape { Circle, Contour }
 public enum OrbDisplayMode { Classic, Crystal }
+public enum OrbAppearanceStyle { CloudMoon = 0, ClassicEmerald = 1 }
 public enum FullscreenPolicy { FollowAlwaysOnTop, AutoHide, KeepTopmost }
 public enum CaptureMode { Region, ActiveWindow, CurrentMonitor }
 public enum ImageFormat { Png, Jpeg }
@@ -11,6 +13,8 @@ public readonly record struct HotkeyChord(ShortcutModifiers Modifiers, uint Virt
 
 public sealed record GeneralSettings(bool StartWithWindows, AppTheme Theme, bool ShowSystemNotifications = true)
 {
+    public UiVisualStyle UiStyle { get; init; } = UiVisualStyle.CloudMoonGlass;
+    public bool RunAsAdministrator { get; init; }
     public int WheelExpandDurationMs { get; init; } = 400;
 }
 public sealed record OrbSettings(
@@ -24,8 +28,27 @@ public sealed record OrbSettings(
     OrbImageShape ImageShape)
 {
     public OrbDisplayMode DisplayMode { get; init; } = OrbDisplayMode.Classic;
+    public OrbAppearanceStyle AppearanceStyle { get; init; } = OrbAppearanceStyle.CloudMoon;
     public bool AutoCollapseAtEdge { get; init; }
     public string ClockColor { get; init; } = "#FFFFFF";
+}
+/// <summary>
+/// Which of the orb's own commands appear in its right-click menu. The menu only ever offers the
+/// orb's built-in commands, so this is a visibility filter rather than a command list. Settings and
+/// exit stay mandatory: hiding both would leave no way back into the app.
+/// </summary>
+public sealed record OrbContextMenuSettings(
+    bool ShowQuickPanel = true,
+    bool ShowSettings = true,
+    bool ShowAiBrowser = true,
+    bool ShowNotes = true,
+    bool ShowCapture = true,
+    bool ShowToggleVisibility = true,
+    bool ShowExit = true)
+{
+    public static OrbContextMenuSettings All { get; } = new();
+    public bool HasCommands =>
+        ShowQuickPanel || ShowAiBrowser || ShowNotes || ShowCapture;
 }
 public sealed record OverlaySettings(bool AlwaysOnTop, FullscreenPolicy FullscreenPolicy);
 public sealed record InputLockSettings(bool AutoEnabled, string TargetKlid, IReadOnlyList<AppRule> Rules);
@@ -82,6 +105,7 @@ public sealed record AppSettings(
         DefaultWheelActions;
 
     public bool ShowLauncherDock { get; init; } = true;
+    public OrbContextMenuSettings OrbMenu { get; init; } = OrbContextMenuSettings.All;
     public ResourceUsageSettings ResourceUsage { get; init; } = new();
     public FloatDesk.Core.Assistant.AssistantSettings Assistant { get; init; } = new();
     public FloatingBrowserSettings FloatingBrowser { get; init; } = new();
@@ -94,6 +118,9 @@ public sealed record AppSettings(
     public IReadOnlyList<AudioCycleGroup> AudioGroups { get; init; } = [];
     public bool ShowAudioInWheel { get; init; } = true;
     public BrightnessSettings Brightness { get; init; } = new();
+
+    /// <summary>Look and opening animation of the wheel. See <see cref="WheelSettings"/>.</summary>
+    public WheelSettings Wheel { get; init; } = new();
 
     public BrowserThemeMode BrowserTheme { get; init; } =
         BrowserThemeMode.FollowApp;
@@ -117,7 +144,7 @@ public sealed record AppSettings(
             [],
             [deepSeek],
             deepSeek.Id,
-            false,
+            true,
             100,
             false,
             new CaptureSettings(

@@ -5,6 +5,40 @@ namespace FloatDesk.Ui.Tests;
 
 public sealed class CaptureExportServiceTests
 {
+    [Theory]
+    [InlineData(320, 180)]
+    [InlineData(640, 480)]
+    [InlineData(180, 320)]
+    public void RenderPreservesAllFourCornersAndUsesPixelUnits(int width, int height)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var bytes = new byte[width * height * 4];
+                for (var i = 0; i < bytes.Length; i += 4)
+                { bytes[i] = (byte)(i / 4 % width % 251); bytes[i + 1] = (byte)(i / 4 / width % 251); bytes[i + 2] = 127; bytes[i + 3] = 255; }
+                using var frame = new FloatDesk.Core.Models.CaptureFrame(new PixelRect(-50, 20, width, height), width * 4, bytes);
+                var bitmap = CaptureExportService.Render(frame, []);
+                Assert.Equal(96, bitmap.DpiX);
+                Assert.Equal(96, bitmap.DpiY);
+                var actual = new byte[bytes.Length]; bitmap.CopyPixels(actual, width * 4, 0);
+                Assert.Equal(bytes, actual);
+                using var stream = new MemoryStream();
+                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap)); encoder.Save(stream);
+                stream.Position = 0;
+                var decoded = System.Windows.Media.Imaging.BitmapFrame.Create(stream, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                Assert.Equal(width, decoded.PixelWidth); Assert.Equal(height, decoded.PixelHeight);
+                decoded.CopyPixels(actual, width * 4, 0); Assert.Equal(bytes, actual);
+            }
+            catch (Exception error) { failure = error; }
+        });
+        thread.SetApartmentState(ApartmentState.STA); thread.Start(); thread.Join();
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
     [Fact]
     public void CropPreservesPhysicalPixelsAcrossNegativeCoordinates()
     {

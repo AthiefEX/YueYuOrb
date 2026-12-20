@@ -171,12 +171,12 @@ public sealed class NotesWindowSelectionTests
         var minimize = Assert.IsType<Button>(window.FindName(minimizeName));
         var maximize = Assert.IsType<Button>(window.FindName(maximizeName));
         var close = Assert.IsType<Button>(window.FindName(closeName));
-        var glyph = Assert.IsType<TextBlock>(window.FindName(glyphName));
+        var glyph = Assert.IsType<System.Windows.Shapes.Path>(window.FindName(glyphName));
         var closeRequested = false;
         window.Closing += (_, _) => closeRequested = true;
 
         Assert.Equal(WindowState.Normal, window.WindowState);
-        Assert.Equal("\uE922", glyph.Text);
+        var normalGeometry = Assert.IsAssignableFrom<System.Windows.Media.Geometry>(glyph.Data);
         Assert.Equal(
             maximizeAutomationName,
             System.Windows.Automation.AutomationProperties.GetName(maximize));
@@ -184,7 +184,7 @@ public sealed class NotesWindowSelectionTests
         InvokeButton(maximize);
         await WaitUntilAsync(() => window.WindowState == WindowState.Maximized);
 
-        Assert.Equal("\uE923", glyph.Text);
+        Assert.NotEqual(normalGeometry.ToString(), glyph.Data.ToString());
         Assert.Equal(
             restoreAutomationName,
             System.Windows.Automation.AutomationProperties.GetName(maximize));
@@ -192,7 +192,7 @@ public sealed class NotesWindowSelectionTests
         InvokeButton(maximize);
         await WaitUntilAsync(() => window.WindowState == WindowState.Normal);
 
-        Assert.Equal("\uE922", glyph.Text);
+        Assert.Equal(normalGeometry.ToString(), glyph.Data.ToString());
         Assert.Equal(
             maximizeAutomationName,
             System.Windows.Automation.AutomationProperties.GetName(maximize));

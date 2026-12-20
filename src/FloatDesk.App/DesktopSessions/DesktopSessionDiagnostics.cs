@@ -21,7 +21,8 @@ public sealed class DesktopSessionDiagnostics
     public IReadOnlyList<DesktopSessionDiagnostic> Inspect(
         DesktopSessionSettings settings,
         bool runtimeAvailable,
-        HyperVFeatureStatus? hyperVStatus = null)
+        HyperVFeatureStatus? hyperVStatus = null,
+        IChildSessionNative? childSessions = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var agent = ToolExists(
@@ -66,6 +67,7 @@ public sealed class DesktopSessionDiagnostics
                 localChildReady
                     ? "仍需完成 WTS、RDP ActiveX、锁屏和混合 DPI 实机验收。"
                     : "运行时或窄权限准备组件未就绪。"),
+            ChildSessionDiagnostic(childSessions),
             new(
                 "Hyper-V",
                 GetHyperVState(hyperVStatus),
@@ -85,6 +87,51 @@ public sealed class DesktopSessionDiagnostics
             "desktop-sessions",
             folder,
             fileName));
+
+    /// <summary>
+    /// What the WTS layer says about child sessions on this machine. Without it a failed launch only says
+    /// "startup failed": the user cannot tell a system that never allowed child sessions from one whose
+    /// session query is refused for lack of rights, and neither can support.
+    /// </summary>
+    private static DesktopSessionDiagnostic ChildSessionDiagnostic(
+        IChildSessionNative? native)
+    {
+        if (native is null)
+            return new("Windows 子会话", "未检查", "本次刷新没有检查系统子会话状态。");
+        if (!native.SupportsChildSessions)
+        {
+            return new(
+                "Windows 子会话",
+                "不支持",
+                "当前系统没有 WTS 子会话 API；需要 Windows 10 1607 及以上的完整版系统，" +
+                "精简版或服务器核心安装不提供该能力。");
+        }
+        if (native.LastChildSessionQueryError is not 0)
+        {
+            var error = native.LastChildSessionQueryError;
+            return new(
+                "Windows 子会话",
+                "查询被拒绝",
+                $"{ChildSessionQueryFailure.Describe(error)}。");
+        }
+        if (!native.TryGetEnabled(out var enabled))
+        {
+            return new(
+                "Windows 子会话",
+                "无法读取",
+                "无法读取子会话开关，可能被系统策略限制；以管理员身份运行后可重试。");
+        }
+        return enabled
+            ? new(
+                "Windows 子会话",
+                "已启用",
+                "系统已允许子会话；启动本机环境时会创建独立的桌面，主桌面不会被接管。")
+            : new(
+                "Windows 子会话",
+                "需启用",
+                "系统尚未允许子会话：以管理员身份启用「Windows 子会话」后必须重启电脑，" +
+                "否则启动会失败。");
+    }
 
     private static string GetHyperVState(HyperVFeatureStatus? status) => status switch
     {

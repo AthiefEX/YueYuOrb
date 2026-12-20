@@ -56,6 +56,56 @@ public sealed class AssistantRuntimeTests
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
+    [Fact]
+    public async Task SmartSearchDispatchesBeforeChatWhenChatToolCallingIsDisabled()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "YueYu-SmartSearch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var search = new AssistantApiProfile(Guid.NewGuid(), "search", "https://search.test/v1", "search-model", true);
+            var settings = new AssistantSettings { Enabled = true, Endpoint = "https://chat.test/v1", Model = "chat-model", SearchProfileId = search.Id, Profiles = [search] };
+            using var store = new AssistantStore(Path.Combine(root, "assistant.db"));
+            var model = new SearchModel();
+            using var runtime = new AssistantRuntime(() => settings, store, model, new Credentials());
+            var session = await runtime.CreateSessionAsync("search", CancellationToken.None);
+            await runtime.SendAsync(session.Id, "current query", CancellationToken.None, allowSearch: true);
+
+            Assert.Collection(model.Requests,
+                first => Assert.Equal("search-model", first.Settings.Model),
+                second =>
+                {
+                    Assert.Equal("chat-model", second.Settings.Model);
+                    Assert.Null(second.Tools);
+                    Assert.Contains(second.Messages, item => item.Content.Contains("https://source.test/page", StringComparison.Ordinal));
+                });
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+    [Fact]
+    public async Task ConsecutiveSmartSearchTurnsReuseReceiptWithoutResendingToolArgumentsOrAskingPermission()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "YueYu-Search-Repeat-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var search = new AssistantApiProfile(Guid.NewGuid(), "search", "https://search.test/v1", "search-model", true);
+            var settings = new AssistantSettings
+            {
+                Enabled = true, Endpoint = "https://chat.test/v1", Model = "chat-model",
+                SupportsTools = true, SearchProfileId = search.Id, Profiles = [search]
+            };
+            using var store = new AssistantStore(Path.Combine(root, "assistant.db"));
+            var model = new SearchModel();
+            using var runtime = new AssistantRuntime(() => settings, store, model, new Credentials());
+            runtime.ConfirmOutbound = (_, _) => throw new InvalidOperationException("Unexpected approval");
+            var session = await runtime.CreateSessionAsync("search", CancellationToken.None);
+            await runtime.SendAsync(session.Id, "first topic", CancellationToken.None, allowSearch: true);
+            await runtime.SendAsync(session.Id, "second topic", CancellationToken.None, allowSearch: true);
+            Assert.Equal(new[] { "first topic", "second topic" },
+                model.Requests.Where(request => request.Settings.Model == "search-model").Select(request => request.Messages[^1].Content));
+            Assert.Equal(2, model.Requests.Count(request => request.Settings.Model == "chat-model" && request.Messages[^1].Role == "tool"));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
     private sealed class SearchModel : IAssistantModelClient
     {
         public List<AssistantChatRequest> Requests { get; } = [];
@@ -63,7 +113,7 @@ public sealed class AssistantRuntimeTests
         {
             Requests.Add(request); await Task.Yield(); token.ThrowIfCancellationRequested();
             if (request.Settings.Model == "search-model") yield return new("search answer") { Sources = [new("source", "https://source.test/page")] };
-            else if (request.Messages[^1].Role == "tool") yield return new("answer with https://source.test/page");
+            else if (request.Tools is null || request.Messages[^1].Role == "tool") yield return new("answer with https://source.test/page");
             else { Assert.Contains(request.Tools!, schema => schema.Name == "web_search"); yield return new(ToolCall: new(0, "search-call", "web_search", "{\"query\":\"public query\"}")); }
             yield return new(IsComplete: true);
         }

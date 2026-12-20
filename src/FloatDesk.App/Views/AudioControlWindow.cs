@@ -44,7 +44,7 @@ public sealed class AudioControlWindow : Window, IDisposable
         { Source = new Uri("/YueYuOrb;component/Resources/SettingsWindowResources.xaml", UriKind.Relative) });
         var body = new StackPanel { Margin = new Thickness(16) };
         var title = new DockPanel();
-        title.Background = Brushes.Transparent;
+        title.SetResourceReference(FrameworkElement.StyleProperty, "ToolPopupTitleBarStyle");
         PopupWindowInteraction.EnableDragging(this, title, () => _userMoved = true);
         _ = new OutsideClickDismissBehavior(this, Close);
         var close = new Button { Content = "×", Width = 28, Height = 28, MinWidth = 0, MinHeight = 0,
@@ -52,13 +52,26 @@ public sealed class AudioControlWindow : Window, IDisposable
         System.Windows.Automation.AutomationProperties.SetName(close, "关闭音频面板");
         System.Windows.Automation.AutomationProperties.SetName(_volume, "当前播放设备音量");
         close.Click += (_, _) => Close(); DockPanel.SetDock(close, Dock.Right); title.Children.Add(close);
-        close.Content = Label("×");
+        var closeLabel = Label("×");
+        closeLabel.Style = (Style)FindResource("ToolPopupCloseLabelStyle");
+        closeLabel.ClearValue(TextBlock.ForegroundProperty);
+        close.Content = closeLabel;
+        GlassWindowFrame.UseEndfieldPopupClose(this, close);
+        GlassWindowFrame.AddEndfieldAccent(title);
+        _volume.Style = (Style)FindResource("AudioVolumeSliderStyle");
+        var muteStyle = new Style(typeof(Button), TryFindResource(typeof(Button)) as Style);
+        muteStyle.Setters.Add(new Setter(GlassWindowFrame.IsEndfieldProperty, new System.Windows.DynamicResourceExtension("IsEndfieldStyle")));
+        var endfieldMute = new Trigger { Property = GlassWindowFrame.IsEndfieldProperty, Value = true };
+        endfieldMute.Setters.Add(new Setter(Control.TemplateProperty, FindResource("ActionButtonTemplate")));
+        endfieldMute.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+        endfieldMute.Setters.Add(new Setter(Control.BorderBrushProperty, new System.Windows.DynamicResourceExtension("SettingsLineBrush")));
+        muteStyle.Triggers.Add(endfieldMute);
+        _mute.Style = muteStyle;
         title.Children.Add(new TextBlock { Text = "播放设备", FontSize = 18, FontWeight = FontWeights.SemiBold });
         body.Children.Add(title);
         body.Children.Add(new ScrollViewer { Content = _devices, MaxHeight = 350, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 12, 0, 12) });
         body.Children.Add(_level); body.Children.Add(_volume); body.Children.Add(_mute); body.Children.Add(_status);
-        var card = new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), Child = body };
-        card.SetResourceReference(Border.BackgroundProperty, "SettingsCardBrush");
+        var card = new Border { Style = (Style)FindResource("ToolPopupCardStyle"), BorderThickness = new Thickness(1), Child = body };
         card.SetResourceReference(Border.BorderBrushProperty, "SettingsLineBrush");
         body.SetResourceReference(TextElement.ForegroundProperty, "SettingsInkBrush");
         Content = card;

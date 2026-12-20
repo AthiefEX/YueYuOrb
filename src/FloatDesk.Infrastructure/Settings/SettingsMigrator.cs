@@ -39,8 +39,31 @@ public static class SettingsMigrator
                 DesktopSessionSettings.CreateDefault(),
                 options);
         }
+        if (compatible is JsonObject browserSettingsRoot &&
+            !browserSettingsRoot.Any(property => string.Equals(
+                property.Key,
+                "browserReleaseOnClose",
+                StringComparison.OrdinalIgnoreCase)))
+        {
+            // Older profiles did not have a release policy; prefer reclaiming native browser resources.
+            browserSettingsRoot["browserReleaseOnClose"] = true;
+        }
         var result = compatible.Deserialize<AppSettings>(options)
             ?? throw new InvalidDataException("Settings JSON was empty.");
+        if (result.CustomBackground is { } background && result.Assistant?.Window is { } assistantWindow &&
+            compatible is JsonObject backgroundRoot &&
+            (backgroundRoot.FirstOrDefault(property => string.Equals(property.Key, "customBackground", StringComparison.OrdinalIgnoreCase)).Value is not JsonObject savedBackground ||
+             !savedBackground.Any(property => string.Equals(property.Key, "assistant", StringComparison.OrdinalIgnoreCase))))
+        {
+            result = result with
+            {
+                CustomBackground = background with
+                {
+                    Assistant = new() { Enabled = assistantWindow.BackgroundEnabled, Opacity = assistantWindow.BackgroundOpacity }
+                }
+            };
+        }
+
         var hotkeys = new Dictionary<HotkeyAction, HotkeyChord>(result.Hotkeys);
         var defaultHotkeys = AppSettings.CreateDefault().Hotkeys;
         foreach (var action in new[]

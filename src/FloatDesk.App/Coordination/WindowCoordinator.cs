@@ -88,6 +88,7 @@ public sealed class WindowCoordinator : IWindowCoordinator
             {
                 window = _factories[tool]();
                 _windows[tool] = window;
+                window.Closed += OnToolClosed;
                 WindowCreated?.Invoke(window);
             }
             if (!window.IsVisible)
@@ -105,8 +106,6 @@ public sealed class WindowCoordinator : IWindowCoordinator
             else
             {
                 window.Activate();
-                window.Topmost = true;
-                window.Topmost = false;
             }
             ToolShown?.Invoke(window);
         });
@@ -130,6 +129,17 @@ public sealed class WindowCoordinator : IWindowCoordinator
     }
 
     public IReadOnlyList<Window> ToolWindows => _windows.Values.ToArray();
+
+    private void OnToolClosed(object? sender, EventArgs args)
+    {
+        if (sender is not Window window)
+            return;
+        window.Closed -= OnToolClosed;
+        foreach (var tool in _windows.Where(entry => ReferenceEquals(entry.Value, window)).Select(entry => entry.Key).ToArray())
+            _windows.Remove(tool);
+        _captureVisibility.Remove(window);
+        _captureHiddenWindows.Remove(window);
+    }
 
     private IEnumerable<Window> EnumerateWindows()
     {

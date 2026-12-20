@@ -10,7 +10,7 @@ namespace FloatDesk.App.Assistant;
 
 public sealed class AssistantTaskBridge(ISettingsCoordinator settings,
     Func<DesktopSessionTask, Guid, CancellationToken, Task<DesktopTaskRunResult>> runTask,
-    Func<Guid, bool>? isReady = null) : IAssistantToolExecutor
+    Func<Guid, bool>? isReady = null, ProductOperationService? product = null) : IAssistantToolExecutor
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, Converters = { new JsonStringEnumConverter() } };
     private static readonly SessionCommandKind[] DirectKinds = [SessionCommandKind.LaunchApplication, SessionCommandKind.CloseApplication, SessionCommandKind.WaitForWindow,
@@ -26,6 +26,11 @@ public sealed class AssistantTaskBridge(ISettingsCoordinator settings,
             Schema("environments_list", "列出可用目标；手动模式不可改变界面对象，自动模式须据此选择environmentId并在操作前由用户确认。", "{}"),
             Schema("tasks_list", "列出当前目标的已有任务标识、修订、触发器和启用状态。", "{}")
         };
+        if (product is not null)
+        {
+            schemas.Add(Schema("product_execute", "月语产品操作。先请求capabilities。compatibility.scan/environment.inspect/incident.latest为只读；environment.repair(option固定修复名)、network.prepare、window.open、environment.start/stop需电脑操作权限并确认。宿主动作必须显式选择全局目标；不能把来宾目标回退到宿主。返回runId后用product_status查询。不会静默重启、不会执行任意命令。", "{\"action\":{\"type\":\"string\"},\"option\":{\"type\":\"string\"}}", ["action"]));
+            schemas.Add(Schema("product_status", "查询产品操作作业真实状态和返回结果。", "{\"runId\":{\"type\":\"string\"}}", ["runId"]));
+        }
         if (value.AllowComputerControl)
         {
             schemas.Add(Schema("application_launch", "在当前已选目标启动应用。必须提供该目标内的绝对路径，不可猜测路径。", "{\"path\":{\"type\":\"string\"},\"arguments\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"workingDirectory\":{\"type\":\"string\"}}", ["path"]));
@@ -49,6 +54,20 @@ public sealed class AssistantTaskBridge(ISettingsCoordinator settings,
         if (args.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("工具参数必须为对象。");
         if (args.TryGetProperty("environmentId", out var requested) && Guid.Parse(requested.GetString()!) != environmentId) throw new InvalidOperationException("工具目标与用户选择的环境不一致。");
         var environment = GlobalTaskTarget.Find(settings.Current.DesktopSessions, environmentId) ?? throw new InvalidOperationException("目标不存在，禁止回退到主桌面。");
+        if (request.Name is "product_execute" or "product_status")
+        {
+            if (product is null) throw new InvalidOperationException("产品操作服务不可用。");
+            var readOnly = request.Name == "product_status";
+            if (!readOnly)
+            {
+                var operation = ParseProductOperation(args, environmentId);
+                if (ProductOperationService.Validate(operation) is not null) throw new InvalidOperationException("产品操作或目标不受支持；请先查询能力。");
+                readOnly = ProductOperationService.IsReadOnly(operation.Action);
+            }
+            CheckPermission(readOnly ? "read" : "control");
+            return new(request, environmentId, DesktopTaskPackagePolicy.EnvironmentBinding(environment),
+                environment.Name + " · " + request.Name, request.Arguments, readOnly ? "read" : "control", !readOnly);
+        }
         var category = request.Name switch
         {
             "environments_list" or "tasks_list" => "read",
@@ -120,6 +139,27 @@ public sealed class AssistantTaskBridge(ISettingsCoordinator settings,
         token.ThrowIfCancellationRequested(); CheckPermission(preview.Category);
         var environment = GlobalTaskTarget.Find(settings.Current.DesktopSessions, preview.EnvironmentId) ?? throw new InvalidOperationException("目标已移除。");
         if (preview.EnvironmentBinding != DesktopTaskPackagePolicy.EnvironmentBinding(environment)) throw new InvalidOperationException("目标配置已变化，旧授权失效。");
+        if (preview.Call.Name is "product_execute" or "product_status")
+        {
+            if (product is null) throw new InvalidOperationException("产品操作服务不可用。");
+            using var json = JsonDocument.Parse(preview.Call.Arguments);
+            DesktopSessionControlResponse response;
+            if (preview.Call.Name == "product_status") response = product.Status(json.RootElement.GetProperty("runId").GetGuid());
+            else
+            {
+                var operation = ParseProductOperation(json.RootElement, preview.EnvironmentId);
+                CheckPermission(ProductOperationService.IsReadOnly(operation.Action) ? "read" : "control");
+                response = product.Submit(operation, Guid.NewGuid(), () =>
+                {
+                    var current = settings.Current;
+                    var target = GlobalTaskTarget.Find(current.DesktopSessions, preview.EnvironmentId);
+                    return current.Assistant.Enabled && current.Assistant.SupportsTools &&
+                        (ProductOperationService.IsReadOnly(operation.Action) || current.Assistant.AllowComputerControl) &&
+                        target is not null && DesktopTaskPackagePolicy.EnvironmentBinding(target) == preview.EnvironmentBinding;
+                });
+            }
+            return Result(response.Success, response);
+        }
         if (preview.Call.Name == "environments_list") return Result(true, GlobalTaskTarget.All(settings.Current.DesktopSessions).Select(env => new { env.Id, env.Name, backend = env.Id == GlobalTaskTarget.Id ? "Global" : env.Backend.ToString(), ready = isReady?.Invoke(env.Id) == true }));
         if (preview.Call.Name == "tasks_list") return Result(true, settings.Current.DesktopSessions.Tasks.Where(task => task.EnvironmentId == preview.EnvironmentId).Select(task => new { task.Id, task.Name, task.Enabled, task.Revision, task.Trigger }));
         var task = preview.TaskDefinition ?? throw new InvalidOperationException("缺少经过预览的任务。");
@@ -151,6 +191,9 @@ public sealed class AssistantTaskBridge(ISettingsCoordinator settings,
         if (!current.Enabled || !current.SupportsTools || category == "control" && !current.AllowComputerControl || category == "tasks" && !current.AllowTaskManagement)
             throw new InvalidOperationException("助手当前没有此项操作权限。");
     }
+
+    private static ProductOperationRequest ParseProductOperation(JsonElement args, Guid target) =>
+        new(args.GetProperty("action").GetString() ?? "", target, args.TryGetProperty("option", out var option) ? option.GetString() : null);
 
     private static SessionTaskStep ParseStep(JsonElement value)
     {

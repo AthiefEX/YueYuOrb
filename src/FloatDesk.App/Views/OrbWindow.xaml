@@ -12,6 +12,29 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         Title="月语悬浮球">
+    <Window.Resources>
+        <RadialGradientBrush x:Key="CrystalCloudMoonFill" GradientOrigin="0.30,0.24">
+            <GradientStop Color="#759EF2FA" Offset="0" />
+            <GradientStop Color="#8F3B94F6" Offset="0.55" />
+            <GradientStop Color="#C71E4AC2" Offset="1" />
+        </RadialGradientBrush>
+        <RadialGradientBrush x:Key="CrystalEmeraldFill" GradientOrigin="0.32,0.24">
+            <GradientStop Color="#709BF5DB" Offset="0" />
+            <GradientStop Color="#8F22A88B" Offset="0.55" />
+            <GradientStop Color="#C70E695B" Offset="1" />
+        </RadialGradientBrush>
+        <SolidColorBrush x:Key="EndfieldClockInkBrush" Color="#F4F6F8" />
+        <SolidColorBrush x:Key="EndfieldEdgeMarkerBrush" Color="#1B1D21" />
+        <RadialGradientBrush x:Key="EndfieldOrbFill" Center="0.38,0.30" GradientOrigin="0.38,0.30" RadiusX="0.70" RadiusY="0.70">
+            <GradientStop Color="#3A3D43" Offset="0" />
+            <GradientStop Color="#1E2024" Offset="0.65" />
+            <GradientStop Color="#121316" Offset="1" />
+        </RadialGradientBrush>
+        <LinearGradientBrush x:Key="EndfieldEdgeStripFill" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#EAF0F2F5" Offset="0" />
+            <GradientStop Color="#E0CED3D9" Offset="1" />
+        </LinearGradientBrush>
+    </Window.Resources>
     <Grid>
     <StackPanel x:Name="OrbLayout" Margin="20">
         <Canvas x:Name="OrbVisualHost" Width="56" Height="56">
@@ -26,23 +49,83 @@
                                 ScaleX="1"
                                 ScaleY="1" />
             </Grid.RenderTransform>
+            <Ellipse x:Name="OrbHoverRing"
+                     Margin="-5"
+                     StrokeThickness="1.6"
+                     Opacity="0"
+                     IsHitTestVisible="False">
+                <Ellipse.Stroke>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#CC7CE6F2" Offset="0" />
+                        <GradientStop Color="#CC58A6FF" Offset="0.55" />
+                        <GradientStop Color="#B36574F2" Offset="1" />
+                    </LinearGradientBrush>
+                </Ellipse.Stroke>
+            </Ellipse>
             <Ellipse x:Name="OrbCircle">
                 <Ellipse.Fill>
-                    <RadialGradientBrush GradientOrigin="0.32,0.24">
-                        <GradientStop Color="#59C4A6" Offset="0" />
-                        <GradientStop Color="#146C5B" Offset="0.72" />
-                        <GradientStop Color="#0F5144" Offset="1" />
+                    <RadialGradientBrush GradientOrigin="0.30,0.24">
+                        <GradientStop Color="#7BE8EE" Offset="0" />
+                        <GradientStop Color="#3AA0F7" Offset="0.55" />
+                        <GradientStop Color="#235CD6" Offset="1" />
                     </RadialGradientBrush>
                 </Ellipse.Fill>
                 <Ellipse.Effect>
-                    <DropShadowEffect BlurRadius="14"
-                                      ShadowDepth="3"
-                                      Opacity="0.34" />
+                    <DropShadowEffect BlurRadius="16"
+                                      ShadowDepth="4"
+                                      Direction="270"
+                                      Color="#1A4CA8"
+                                      Opacity="0.38" />
                 </Ellipse.Effect>
             </Ellipse>
             <Image x:Name="OrbImage"
                    Stretch="UniformToFill"
                    Visibility="Collapsed" />
+            <Viewbox x:Name="CloudMoonSurface"
+                     Stretch="Uniform"
+                     IsHitTestVisible="False"
+                     Visibility="Collapsed">
+                <Canvas Width="64" Height="64">
+                    <Ellipse x:Name="CloudMoonRim" Canvas.Left="0.8" Canvas.Top="0.8" Width="62.4" Height="62.4" StrokeThickness="1.1">
+                        <Ellipse.Stroke>
+                            <LinearGradientBrush StartPoint="0.15,0" EndPoint="0.85,1">
+                                <GradientStop Color="#88FFFFFF" Offset="0" />
+                                <GradientStop Color="#14FFFFFF" Offset="0.45" />
+                                <GradientStop Color="#369AD8FF" Offset="1" />
+                            </LinearGradientBrush>
+                        </Ellipse.Stroke>
+                    </Ellipse>
+                    <Ellipse Canvas.Left="13" Canvas.Top="11" Width="42" Height="42" Fill="#24FFFFFF" />
+                    <Path Data="M 38.2,15.2 C 28.6,16.8 21.8,24.8 21.8,34.0 C 21.8,44.2 30.2,52.0 40.4,51.4 C 44.6,51.1 48.3,49.4 51.0,46.8 C 46.1,48.2 40.8,47.0 36.9,43.3 C 31.3,38.0 31.0,29.0 36.1,23.2 C 37.6,21.4 39.4,20.0 41.4,19.0 C 40.4,17.4 39.4,16.2 38.2,15.2 Z"
+                          Fill="#FFFFFFFF" />
+                    <Ellipse Canvas.Left="42.8" Canvas.Top="21.7" Width="4.5" Height="4.5" Fill="#F5ECFEFF" />
+                    <Ellipse Canvas.Left="48.4" Canvas.Top="29.3" Width="2.7" Height="2.7" Fill="#D8E6FDFF" />
+                </Canvas>
+            </Viewbox>
+            <Viewbox x:Name="EndfieldOrbSurface" Stretch="Uniform" IsHitTestVisible="False" Visibility="Collapsed">
+                <Canvas Width="100" Height="100" UseLayoutRounding="False">
+                    <Ellipse Width="100" Height="100" Stroke="#6BFFFFFF" StrokeThickness="1.67" />
+                    <Canvas Width="100" Height="100">
+                        <Canvas.Clip>
+                            <EllipseGeometry Center="50,50" RadiusX="48.6" RadiusY="48.6" />
+                        </Canvas.Clip>
+                        <Path Stroke="#1AFFFFFF" StrokeThickness="1.39"
+                              Data="M -2.78,38.89 Q 30.56,20.83 63.89,33.33 T 108.33,27.78" />
+                        <Path Stroke="#14FFFFFF" StrokeThickness="1.39"
+                              Data="M -2.78,52.78 Q 34.72,34.72 69.44,48.61 T 108.33,44.44" />
+                        <Canvas x:Name="EndfieldBasin" Width="100" Height="100">
+                            <Rectangle Canvas.Top="55.56" Width="100" Height="44.44" Fill="#26F7E318" />
+                            <Line X2="100" Y1="55.56" Y2="55.56" Stroke="#D9F7E318" StrokeThickness="1.94" />
+                        </Canvas>
+                        <Ellipse Canvas.Left="6.94" Canvas.Top="11.11" Width="50" Height="22.22"
+                                 Fill="#29FFFFFF" RenderTransformOrigin="0.5,0.5">
+                            <Ellipse.RenderTransform>
+                                <RotateTransform Angle="-28" />
+                            </Ellipse.RenderTransform>
+                        </Ellipse>
+                    </Canvas>
+                </Canvas>
+            </Viewbox>
             <TextBlock x:Name="FallbackText"
                        Text="月"
                        Foreground="White"
@@ -53,6 +136,19 @@
             <views:ResourceUsageSurface x:Name="UsageLiquid" />
             <views:CrystalOrbSurface x:Name="CrystalSurface"
                                      Visibility="Collapsed" />
+            <Viewbox x:Name="EndfieldReadout" Stretch="Uniform" IsHitTestVisible="False" Visibility="Collapsed">
+                <Canvas Width="100" Height="100" UseLayoutRounding="False">
+                    <Viewbox x:Name="EndfieldClock" Canvas.Left="8" Canvas.Top="26" Width="84" Height="23"
+                             Stretch="Uniform" StretchDirection="DownOnly">
+                        <TextBlock x:Name="EndfieldClockText" Text="{Binding Text, ElementName=ClockText}" Foreground="{StaticResource EndfieldClockInkBrush}"
+                                   FontFamily="Consolas, Cascadia Mono" FontSize="19.4" FontWeight="Bold"
+                                   Typography.NumeralAlignment="Tabular" />
+                    </Viewbox>
+                    <TextBlock x:Name="EndfieldTelemetry" Canvas.Top="57.5" Width="100" Text="CORE"
+                               TextAlignment="Center" Foreground="#F7E318" FontFamily="Consolas, Cascadia Mono"
+                               FontSize="11.8" FontWeight="Bold" Typography.NumeralAlignment="Tabular" />
+                </Canvas>
+            </Viewbox>
             <Border x:Name="ClockBorder"
                     Visibility="Collapsed"
                     Margin="3"
@@ -60,33 +156,84 @@
                     Background="Transparent"
                     BorderBrush="Transparent"
                     BorderThickness="0"
-                    CornerRadius="999"
                     HorizontalAlignment="Stretch"
                     VerticalAlignment="Stretch">
                 <Viewbox Stretch="Uniform"
                          StretchDirection="DownOnly">
-                    <TextBlock x:Name="ClockText"
-                               FontSize="14"
-                               FontWeight="SemiBold"
-                               Foreground="White"
-                               TextAlignment="Center">
-                        <TextBlock.Effect>
-                            <DropShadowEffect BlurRadius="4"
-                                              ShadowDepth="1"
-                                              Direction="270"
-                                              Opacity="0.82"
-                                              Color="Black" />
-                        </TextBlock.Effect>
-                    </TextBlock>
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Path x:Name="ClockMoonAccent"
+                              Visibility="Collapsed"
+                              Width="9"
+                              Height="9"
+                              Stretch="Uniform"
+                              HorizontalAlignment="Center"
+                              Margin="0,0,0,1"
+                              Fill="#E6ECFEFF"
+                              Data="M14.5,4.2 C10.4,5 7.4,8.6 7.4,12.9 C7.4,17.8 11.4,21.8 16.3,21.8 C18.2,21.8 19.9,21.2 21.3,20.1 C18.9,20.8 16.3,20.3 14.3,18.5 C11.6,15.9 11.3,11.5 13.8,8.6 C14.5,7.8 15.4,7.2 16.3,6.7 C15.7,5.7 15.1,4.8 14.5,4.2 Z" />
+                        <TextBlock x:Name="ClockText"
+                                   FontSize="14"
+                                   FontWeight="SemiBold"
+                                   Foreground="White"
+                                   Typography.NumeralAlignment="Tabular"
+                                   TextAlignment="Center">
+                            <TextBlock.Effect>
+                                <DropShadowEffect BlurRadius="5"
+                                                  ShadowDepth="1"
+                                                  Direction="270"
+                                                  Opacity="0.62"
+                                                  Color="#0A1A3A" />
+                            </TextBlock.Effect>
+                        </TextBlock>
+                    </StackPanel>
                 </Viewbox>
             </Border>
         </Grid>
+        <Viewbox x:Name="EndfieldOuterDial" Stretch="Uniform" IsHitTestVisible="False" Visibility="Collapsed">
+            <Canvas Width="112" Height="112" UseLayoutRounding="False">
+                <Canvas Width="112" Height="112">
+                    <Canvas.RenderTransform>
+                        <RotateTransform x:Name="EndfieldTickRotation" CenterX="56" CenterY="56" />
+                    </Canvas.RenderTransform>
+                    <Ellipse Canvas.Left="4.5" Canvas.Top="4.5" Width="103" Height="103"
+                             Stroke="#38DCE0E6" StrokeThickness="1" StrokeDashArray="1.5 5.2" />
+                    <Path Data="M 56,5 A 51,51 0 0 1 94,22" Stroke="#94F0F2F5" StrokeThickness="2.4"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    <Path Data="M 56,107 A 51,51 0 0 1 18,90" Stroke="#73F0F2F5" StrokeThickness="2.4"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                </Canvas>
+                <Canvas x:Name="EndfieldDecorativeGauge" Width="112" Height="112">
+                    <Ellipse Canvas.Left="10.5" Canvas.Top="10.5" Width="91" Height="91"
+                             Stroke="#1FFFFFFF" StrokeThickness="3" />
+                    <Path Data="M 81.43,20.09 A 44,44 0 0 1 87.50,86.72" Stroke="#F7E318"
+                          StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    <Path Data="M 72.69,96.71 A 44,44 0 0 1 26.09,88.27" Stroke="#38D2E8"
+                          StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    <Path Data="M 16.57,75.52 A 44,44 0 0 1 16.37,36.89" Stroke="#E8ECEF"
+                          StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                </Canvas>
+                <Polygon Points="103,56 109,52.5 109,59.5" Fill="#F7E318" />
+                <Polygon Points="9,56 3,52.5 3,59.5" Fill="#8CF7E318" />
+            </Canvas>
+        </Viewbox>
         <views:ResourceUsageSurface x:Name="UsageRings" RingsOnly="True"
                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Canvas>
     </StackPanel>
-    <Border x:Name="EdgeStrip" Width="8" CornerRadius="4" Background="#D979C9E5"
+    <Border x:Name="EdgeStrip" Width="9" CornerRadius="0,7,7,0"
+            BorderBrush="#96FFFFFF" BorderThickness="0,1,1,1"
             HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"
-            Cursor="Hand" ToolTip="移入显示悬浮球" />
+            Cursor="Hand" ToolTip="移入显示悬浮球">
+        <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#E07CE0F0" Offset="0" />
+                <GradientStop Color="#D6489BF8" Offset="0.54" />
+                <GradientStop Color="#E05B74EC" Offset="1" />
+            </LinearGradientBrush>
+        </Border.Background>
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="10" ShadowDepth="0" Color="#4CA2FA" Opacity="0.45" />
+        </Border.Effect>
+        <Border x:Name="EdgeStripMarker" Width="2" Margin="0,14" CornerRadius="1" HorizontalAlignment="Center" Background="#C8FFFFFF" />
+    </Border>
     </Grid>
 </Window>

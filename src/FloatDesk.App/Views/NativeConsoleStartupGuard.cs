@@ -9,6 +9,8 @@ internal sealed class NativeConsoleStartupGuard : IDisposable
 {
     private readonly EventCallback _callback;
     private nint _hook;
+    private nint _revealed;
+    private nint _prepared;
 
     internal NativeConsoleStartupGuard(int processId)
     {
@@ -24,7 +26,14 @@ internal sealed class NativeConsoleStartupGuard : IDisposable
         (GetWindowRect(window, out var rectangle) && (rectangle.Right <= 0 || rectangle.Bottom <= 0));
     private void OnEvent(nint hook, uint eventId, nint window, int objectId, int childId, uint threadId, uint time)
     {
-        if (_hook == 0 || objectId != 0 || childId != 0 || window == 0 || GetParent(window) != 0 ||
+        if (eventId == 0x8001 && objectId == 0 && childId == 0 && window != 0)
+        {
+            if (_revealed == window) _revealed = 0;
+            if (_prepared == window) _prepared = 0;
+            return;
+        }
+        if (_hook == 0 || objectId != 0 || childId != 0 || window == 0 || window == _revealed ||
+            (window != _prepared && GetParent(window) != 0) ||
             !VmConnectSurface.IsConsoleFrame(window)) return;
         Conceal(window);
     }
@@ -41,13 +50,22 @@ internal sealed class NativeConsoleStartupGuard : IDisposable
     internal static void ConcealWindow(nint window) => Conceal(window);
     internal void Reveal(nint window)
     {
-        Dispose();
+        _prepared = window;
+        _revealed = window;
         // Geometry and clipping are already installed. Reveal without moving or
         // reparenting the native RDP window.
         var cloak = 0;
         _ = DwmSetWindowAttribute(window, 13, ref cloak, 4);
         _ = ShowWindow(window, 4);
     }
+
+    internal void Suspend()
+    {
+        _revealed = 0;
+        if (_prepared != 0) Conceal(_prepared);
+    }
+
+    internal void Resume() { if (_prepared != 0) Reveal(_prepared); }
 
     public void Dispose()
     {

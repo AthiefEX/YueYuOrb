@@ -43,17 +43,20 @@ public sealed class AutomationStepExecutor : ISessionInputExecutor
     private readonly ISessionAutomationBackend _automation;
     private readonly ISessionScriptRunner _scripts;
     private readonly IClock _clock;
+    private readonly Func<string, bool>? _isAlreadyRunningInHost;
 
     public AutomationStepExecutor(
         ISessionAutomationBackend automation,
         ISessionScriptRunner scripts,
-        IClock clock)
+        IClock clock,
+        Func<string, bool>? isAlreadyRunningInHost = null)
     {
         _automation = automation ??
             throw new ArgumentNullException(nameof(automation));
         _scripts = scripts ??
             throw new ArgumentNullException(nameof(scripts));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _isAlreadyRunningInHost = isAlreadyRunningInHost;
     }
 
     public Task<CommandResult> ExecuteAsync(
@@ -68,7 +71,8 @@ public sealed class AutomationStepExecutor : ISessionInputExecutor
             SessionCommandKind.LaunchApplication =>
                 StartupApplicationRunner.RunAsync(
                     command,
-                    cancellationToken),
+                    cancellationToken,
+                    _isAlreadyRunningInHost),
             SessionCommandKind.WaitForWindow =>
                 _automation.WaitForWindowAsync(
                     command,

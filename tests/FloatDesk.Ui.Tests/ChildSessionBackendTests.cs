@@ -4,8 +4,36 @@ using FloatDesk.Windows.DesktopSessions;
 
 namespace FloatDesk.Ui.Tests;
 
+[Collection("WPF")]
 public sealed class ChildSessionBackendTests
 {
+    [Fact]
+    public void DisposingRdpConnectionReleasesTheViewAndAllowsTheSameSessionIdAgain()
+    {
+        WindowCoordinatorCaptureTests.RunScenario(async () =>
+        {
+            var native = new FakeNative { Enabled = true };
+            var control = new FakeRdpControl { Connected = () => native.ChildSessionId = 88 };
+            var launcher = new RdpChildSessionLauncher(native, new FakeRdpControlFactory(control), () => 1);
+            var profile = CreateProfile();
+            var first = await launcher.LaunchAsync(profile, CancellationToken.None);
+            await first.Connection.DisposeAsync();
+            Assert.True(control.Disposed);
+            native.ChildSessionId = null;
+            var second = await launcher.LaunchAsync(profile, CancellationToken.None);
+            await second.Connection.DisposeAsync();
+        });
+    }
+
+    [Fact]
+    public async Task RefusedExistenceQueryNeverLaunchesOrLogsOffAnUnknownSession()
+    {
+        var native=new FakeNative{Enabled=true,QuerySucceeded=false,LastChildSessionQueryError=5};
+        var launcher=new FakeLauncher();await using var backend=CreateBackend(native,launcher);var profile=CreateProfile();
+        var prepared=await backend.PrepareAsync(profile,profile.StartupPolicy,CancellationToken.None);
+        var error=await Assert.ThrowsAsync<DesktopSessionOperationException>(()=>backend.StartAsync(profile,prepared,CancellationToken.None));
+        Assert.Equal("ChildSessionQueryFailed",error.Code);Assert.Equal(5,error.NativeErrorCode);Assert.Equal(0,launcher.LaunchCount);Assert.Equal(0,native.LogoffCount);
+    }
     [Fact]
     public async Task ExistingForeignChildSessionNotTakenOver()
     {
@@ -167,6 +195,8 @@ public sealed class ChildSessionBackendTests
         public uint? ChildSessionId { get; set; }
         public int LogoffCount { get; private set; }
         public bool SupportsChildSessions => true;
+        public int LastChildSessionQueryError { get; set; }
+        public bool QuerySucceeded { get; set; }=true;
 
         public bool TryGetEnabled(out bool enabled)
         {
@@ -183,7 +213,7 @@ public sealed class ChildSessionBackendTests
         public bool TryGetChildSessionId(out uint sessionId)
         {
             sessionId = ChildSessionId ?? uint.MaxValue;
-            return true;
+            return QuerySucceeded;
         }
 
         public bool TryLogoffSession(uint sessionId)
@@ -264,6 +294,7 @@ public sealed class ChildSessionBackendTests
 
     private sealed class FakeRdpControl : IRdpControl
     {
+        public Action? Connected { get; init; }
         public bool FailConnect { get; set; }
         public bool Disposed { get; private set; }
         public bool IsConnected { get; private set; }
@@ -279,6 +310,7 @@ public sealed class ChildSessionBackendTests
             if (FailConnect)
                 throw new InvalidOperationException("connect failed");
             IsConnected = true;
+            Connected?.Invoke();
         }
 
         public void Disconnect() => IsConnected = false;

@@ -46,6 +46,9 @@ public partial class SettingsWindow
         _vmInstallBar.IsIndeterminate = true;
         try
         {
+            if (!await CheckInstallationRiskAsync(preparing: true)) return;
+            if (!await EnsureHyperVInstallationReadyAsync()) return;
+            if (!await CheckInstallationRiskAsync(preparing: false)) return;
             var options = ReadHyperVCreationFields();
             if (!int.TryParse(_vmImageIndex.Text, out var index) || index < 1)
                 throw new InvalidOperationException("请输入有效的 Windows 镜像索引。");

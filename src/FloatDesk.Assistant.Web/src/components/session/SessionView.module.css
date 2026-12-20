@@ -1,0 +1,194 @@
+.view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 60px;
+  padding: 12px 18px 0;
+  box-sizing: border-box;
+  background: var(--dsw-alias-bg-base);
+}
+
+.title {
+  max-width: 480px;
+  padding: 8px 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: var(--dsw-font-s-strong-14);
+  color: var(--dsw-alias-label-primary);
+}
+
+.withCollapsedSider {
+  margin-left: 113px;
+}
+
+.inputContainer {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+  width: calc(var(--message-list-max-width) - 64px);
+  max-width: calc(100% - 32px);
+  margin: auto auto 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    transparent 30%,
+    var(--dsw-alias-bg-base) 30%,
+    var(--dsw-alias-bg-base) 100%
+  );
+}
+
+.caveat {
+  width: 100%;
+  padding: 6px 0;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+  user-select: none;
+}
+
+.headerStatus,
+.telemetryStatus,
+.watermark {
+  display: none;
+}
+
+@media not all and (min-width: 768px) {
+  .inputContainer {
+    position: relative;
+    bottom: auto;
+    flex-shrink: 0;
+    margin: 0 auto;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+:global(body[data-ui-style="endfield"]) .header {
+  justify-content: space-between;
+  gap: 12px;
+  height: 44px;
+  padding-block: 0;
+  background: var(--endfield-hatch) var(--endfield-banner);
+  border-bottom: 1px solid var(--endfield-line);
+}
+
+:global(body[data-ui-style="endfield"]) .title {
+  position: relative;
+  padding-inline-start: 12px;
+  font-weight: 700;
+
+  &::before {
+    position: absolute;
+    inset: calc(50% - 7px) auto auto 0;
+    width: 4px;
+    height: 14px;
+    background: var(--endfield-protocol);
+    content: '';
+  }
+}
+
+:global(body[data-ui-style="endfield"]) .view {
+  --session-status-color: var(--endfield-protocol);
+  --session-status-bg: var(--endfield-card);
+  --session-status-ink: var(--endfield-ink);
+  --session-status-pixels: var(--session-status-color);
+
+  &[data-streaming="true"] {
+    --session-status-color: var(--endfield-accent);
+    --session-status-bg: var(--endfield-accent);
+    --session-status-ink: var(--endfield-accent-ink);
+    --session-status-pixels: var(--session-status-ink);
+  }
+}
+
+:global(body[data-ui-style="endfield"]) .headerStatus,
+:global(body[data-ui-style="endfield"]) .telemetryStatus {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+  font: 700 10px/1 Consolas, "Cascadia Mono", monospace;
+  white-space: nowrap;
+}
+
+:global(body[data-ui-style="endfield"]) .headerStatus {
+  padding: 3px 5px;
+  border-right: 2px solid var(--session-status-color);
+  background: var(--session-status-bg);
+  color: var(--session-status-ink);
+
+  &::before {
+    width: 20px;
+    height: 6px;
+    background: linear-gradient(90deg,
+      var(--session-status-pixels) 0 2px, transparent 2px 5px,
+      var(--session-status-pixels) 5px 9px, transparent 9px 12px,
+      var(--session-status-pixels) 12px);
+    content: '';
+  }
+}
+
+:global(body[data-ui-style="endfield"]) .watermark {
+  position: absolute;
+  inset: auto 26px 40px auto;
+  display: block;
+  color: var(--endfield-ink);
+  font: 700 164px/0.8 Georgia, serif;
+  opacity: 0.04;
+  pointer-events: none;
+  user-select: none;
+}
+
+:global(body[data-ui-style="endfield"]) .caveat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 22px;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 3px;
+  border-top: 1px solid var(--endfield-line);
+  background: var(--endfield-banner);
+  color: var(--endfield-muted);
+  font-size: 10px;
+  line-height: 12px;
+  text-align: end;
+}
+
+:global(body[data-ui-style="endfield"]) .telemetryStatus {
+  color: var(--endfield-ink);
+}
+
+:global(body[data-ui-style="endfield"]) .signal {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+
+  > i {
+    width: 2px;
+    height: 3px;
+    background: var(--session-status-color);
+  }
+
+  > i:nth-child(2) {
+    height: 6px;
+  }
+
+  > i:nth-child(3) {
+    height: 9px;
+  }
+}
