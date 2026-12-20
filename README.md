@@ -8,7 +8,7 @@
 
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPLv3-c9a961.svg)](./LICENSE)
 [![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-2b7a78.svg)](#系统要求)
-[![Release v1.4.41](https://img.shields.io/badge/Release-v1.4.41-d8b46a.svg)](https://github.com/AthiefEX/YueYuOrb/releases/tag/v1.4.41)
+[![Release v1.4.86](https://img.shields.io/badge/Release-v1.4.86-d8b46a.svg)](https://github.com/AthiefEX/YueYuOrb/releases/tag/v1.4.86)
 
 </div>
 
@@ -28,15 +28,15 @@
 
 ## 快速开始
 
-v1.4.41 新增AI助手、多密钥与独立搜索模型、本地记忆/知识库及旧聊天检索，改进悬浮浏览器、分身控制台与自动任务/MCP，并统一设置布局。详见 [本次更新说明](docs/release-notes-v1.4.41.md)。
+v1.4.86 继续完善 AI 助手、悬浮浏览器与桌面分身。桌面分身的前台自动化增加 Windows 会话边界校验，主桌面已运行的应用会避免在分身中重复启动，悬浮浏览器窄窗口布局也进行了适配。详见 [本次更新说明](docs/project-handover-1.4.86.md)。
 
-前往 [GitHub Releases](https://github.com/AthiefEX/YueYuOrb/releases/tag/v1.4.41) 下载：
+前往 [GitHub Releases](https://github.com/AthiefEX/YueYuOrb/releases/tag/v1.4.86) 下载：
 
 | 方式 | 文件 | 使用说明 |
 |---|---|---|
-| 便携版 | [YueYuOrb-1.4.41-win-x64-portable.zip](https://github.com/AthiefEX/YueYuOrb/releases/download/v1.4.41/YueYuOrb-1.4.41-win-x64-portable.zip) | 解压后运行 `YueYuOrb.exe`，不需要安装 |
-| 安装版 | [YueYuOrb-1.4.41-win-x64-setup.exe](https://github.com/AthiefEX/YueYuOrb/releases/download/v1.4.41/YueYuOrb-1.4.41-win-x64-setup.exe) | 当前用户安装，包含开始菜单入口和可选桌面快捷方式 |
-| 校验值 | [SHA256SUMS.txt](https://github.com/AthiefEX/YueYuOrb/releases/download/v1.4.41/SHA256SUMS.txt) | 下载后核对便携包和安装包 |
+| 便携版 | [YueYuOrb-1.4.86-win-x64-portable.zip](https://github.com/AthiefEX/YueYuOrb/releases/download/v1.4.86/YueYuOrb-1.4.86-win-x64-portable.zip) | 解压后运行 `YueYuOrb.exe`，不需要安装 |
+| Session Agent | [YueYuOrb-1.4.86-session-agent-win-x64.zip](https://github.com/AthiefEX/YueYuOrb/releases/download/v1.4.86/YueYuOrb-1.4.86-session-agent-win-x64.zip) | 桌面分身会话代理组件，按需部署 |
+| 校验值 | [SHA256SUMS.txt](https://github.com/AthiefEX/YueYuOrb/releases/download/v1.4.86/SHA256SUMS.txt) | 下载后核对发布包 |
 
 发行包为 .NET 10 self-contained，不要求目标机器安装 .NET SDK 或 .NET Desktop Runtime。安装包尚未进行代码签名，Windows SmartScreen 可能显示“未知发布者”警告。
 
@@ -85,14 +85,14 @@ cd YueYuOrb
 dotnet restore FloatDesk.sln --locked-mode
 dotnet build FloatDesk.sln -c Release --no-restore
 .\scripts\test.ps1 -Configuration Release
-.\scripts\publish.ps1 -Version 1.4.41 -Installer
+.\scripts\publish.ps1 -Version 1.4.86
 ```
 
 项目内部保留 `FloatDesk.*` 命名空间和解决方案名以兼容现有代码与设置，正式产品名、程序集和可执行文件为月语悬浮球、`YueYuOrb.dll` 和 `YueYuOrb.exe`。
 
 ## 验证与已知边界
 
-当前 Release 自动化测试为 **1578/1578 通过**，构建0警告0错误。已用隔离数据、真实WPF窗口、SQLite和本机HTTP/SSE验证新功能；本次发布未执行覆盖安装或操作用户虚拟机。以下项目仍需在对应设备上人工验收：
+当前版本已通过 Release 构建和桌面分身专项回归。完整 UI 测试仍有少量既有环境及时序相关失败，未将完整套件标记为全绿。已用隔离数据、真实 WPF 窗口、SQLite 和本机 HTTP/SSE 验证相关功能。本次发布未执行覆盖安装或操作用户虚拟机。以下项目仍需在对应设备上人工验收：
 
 - Windows 11、标准用户干净虚拟机。
 - 真实第三方输入法、自定义切换快捷键与提权目标窗口。
@@ -101,7 +101,7 @@ dotnet build FloatDesk.sln -c Release --no-restore
 - 混合 DPI、多屏旋转、HDR、独占全屏和游戏覆盖。
 - 未签名安装包的长期升级与 SmartScreen 体验。
 
-详细说明见 [v1.4.41 更新说明](docs/release-notes-v1.4.41.md)、[用户手册](docs/user-guide.md)、[AI助手指南](docs/ai-assistant-guide.md)、[架构说明](docs/architecture.md) 和 [兼容性报告](docs/compatibility.md)。
+详细说明见 [v1.4.86 更新说明](docs/project-handover-1.4.86.md)、[用户手册](docs/user-guide.md)、[AI助手指南](docs/ai-assistant-guide.md)、[架构说明](docs/architecture.md) 和 [兼容性报告](docs/compatibility.md)。
 
 ## 开源许可
 
